@@ -1,0 +1,133 @@
+from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
+from fastapi.responses import FileResponse
+from pydantic import BaseModel
+from typing import Literal, Optional
+import os
+
+import gmail_client
+import session_state
+import ai_router
+from config import FRONTEND_ORIGIN
+
+app = FastAPI(title="Email Triage")
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[FRONTEND_ORIGIN, "http://localhost:8000", "null"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+# Serve frontend
+FRONTEND_DIR = os.path.join(os.path.dirname(__file__), "..", "frontend")
+if os.path.isdir(FRONTEND_DIR):
+    app.mount("/static", StaticFiles(directory=FRONTEND_DIR), name="static")
+
+    @app.get("/")
+    def index():
+        return FileResponse(os.path.join(FRONTEND_DIR, "index.html"))
+
+
+# ── Messages ──────────────────────────────────────────────────────────────────
+
+@app.get("/messages/next")
+def next_message():
+    msg = gmail_client.get_next_unread()
+    if msg is None:
+        return {"done": True, "message": None}
+    return {"done": False, "message": msg}
+
+
+@app.post("/messages/{message_id}/archive")
+def archive(message_id: str):
+    try:
+        gmail_client.archive_message(message_id)
+        return {"ok": True}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/messages/{message_id}/mark-read")
+def mark_read(message_id: str):
+    try:
+        gmail_client.mark_read(message_id)
+        session_state.mark_seen(message_id)
+        return {"ok": True}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+class LabelBody(BaseModel):
+    label_id: str
+
+
+@app.post("/messages/{message_id}/label")
+def label(message_id: str, body: LabelBody):
+    try:
+        gmail_client.apply_label(message_id, body.label_id)
+        return {"ok": True}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+# ── Labels ────────────────────────────────────────────────────────────────────
+
+@app.get("/labels")
+def labels():
+    return gmail_client.list_labels()
+
+
+# ── Discuss & Draft ───────────────────────────────────────────────────────────
+
+class DiscussBody(BaseModel):
+    message: str
+    model: Literal["ollama", "claude"] = "ollama"
+    model_name: Optional[str] = None
+    history: list[dict] = []
+    email_subject: str = ""
+    email_sender: str = ""
+    email_body: str = ""
+
+
+@app.post("/messages/{message_id}/discuss")
+def discuss(message_id: str, body: DiscussBody):
+    try:
+        messages = ai_router.build_discuss_messages(
+            email_subject=body.email_subject,
+            email_sender=body.email_sender,
+            email_body=body.email_body,
+            history=body.history,
+            user_message=body.message,
+        )
+        reply = ai_router.chat(messages, model_backend=body.model, model=body.model_name)
+        # Build updated history to return to client
+        new_history = body.history + [
+            {"role": "user", "content": body.message},
+            {"role": "assistant", "content": reply},
+        ]
+        return {"reply": reply, "history": new_history}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+class DraftBody(BaseModel):
+    body: str
+    to: str
+    subject: str
+    thread_id: str
+
+
+@app.post("/messages/{message_id}/draft")
+def draft(message_id: str, body: DraftBody):
+    try:
+        result = gmail_client.create_draft(
+            thread_id=body.thread_id,
+            to=body.to,
+            subject=body.subject,
+            body=body.body,
+        )
+        return result
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
