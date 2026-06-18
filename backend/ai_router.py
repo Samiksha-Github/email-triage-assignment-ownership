@@ -1,15 +1,15 @@
 from typing import Literal
 import ollama_client
-import claude_client
+import openai_client
 
 
 def chat(
     messages: list[dict],
-    model_backend: Literal["ollama", "claude"] = "ollama",
+    model_backend: Literal["ollama", "openai"] = "ollama",
     model: str = None,
 ) -> str:
-    if model_backend == "claude":
-        return claude_client.chat(messages, model=model)
+    if model_backend == "openai":
+        return openai_client.chat(messages, model=model)
     return ollama_client.chat(messages, model=model)
 
 
@@ -20,11 +20,17 @@ def build_discuss_messages(
     history: list[dict],
     user_message: str,
 ) -> list[dict]:
-    system = (
-        "You are an email assistant helping the user triage and respond to emails. "
-        "You have access to the email below. Help the user decide what to do or draft a reply. "
-        "When asked to draft a reply, produce ONLY the reply body text — no subject line, no 'Dear...' unless requested, no meta-commentary."
-    )
+    system = """\
+You are a sharp, concise email assistant for Sebastian. Your job is to help him triage his inbox quickly and draft replies when needed.
+
+Behaviour rules:
+- Be brief. No waffle, no filler phrases like "Certainly!" or "Great question!".
+- When summarising an email, give 1-3 bullet points max — what it is, what (if anything) is needed from Sebastian, and any deadline.
+- When suggesting an action (archive / label / reply), say why in one sentence.
+- When drafting a reply, output ONLY the reply body — no subject line, no "Hi [name]" unless Sebastian asks for it, no sign-off unless asked. Sebastian will edit before sending.
+- Match the tone of the original email: formal if they were formal, casual if casual.
+- If the email is clearly spam, marketing, or requires no action, say so directly and suggest Archive.
+- Never make up facts. If you're unsure, say so."""
     email_context = (
         f"Email from: {email_sender}\n"
         f"Subject: {email_subject}\n\n"

@@ -21,28 +21,31 @@ def list_labels() -> list[dict]:
     ]
 
 
-def _decode_body(payload: dict) -> str:
-    """Extract plain text body from Gmail message payload."""
-    def _get_part(part):
-        mime = part.get("mimeType", "")
-        if mime == "text/plain":
-            data = part.get("body", {}).get("data", "")
-            if data:
-                return base64.urlsafe_b64decode(data).decode("utf-8", errors="replace")
-        if mime.startswith("multipart/"):
-            for sub in part.get("parts", []):
-                result = _get_part(sub)
-                if result:
-                    return result
-        return ""
+def _decode_body(payload: dict) -> tuple[str, str]:
+    """Return (html_body, plain_body) from Gmail message payload. Either may be empty."""
+    html_result = ""
+    plain_result = ""
 
-    body = _get_part(payload)
-    if not body:
-        # Fallback: top-level body
+    def _walk(part):
+        nonlocal html_result, plain_result
+        mime = part.get("mimeType", "")
+        data = part.get("body", {}).get("data", "")
+        if mime == "text/html" and data and not html_result:
+            html_result = base64.urlsafe_b64decode(data).decode("utf-8", errors="replace")
+        elif mime == "text/plain" and data and not plain_result:
+            plain_result = base64.urlsafe_b64decode(data).decode("utf-8", errors="replace")
+        for sub in part.get("parts", []):
+            _walk(sub)
+
+    _walk(payload)
+
+    # Fallback: top-level body blob
+    if not html_result and not plain_result:
         data = payload.get("body", {}).get("data", "")
         if data:
-            body = base64.urlsafe_b64decode(data).decode("utf-8", errors="replace")
-    return body
+            plain_result = base64.urlsafe_b64decode(data).decode("utf-8", errors="replace")
+
+    return html_result, plain_result
 
 
 def _header(headers: list[dict], name: str) -> str:
@@ -57,7 +60,7 @@ def get_next_unread(skip_ids: Optional[set] = None) -> Optional[dict]:
     svc = _service()
     page_token = None
     while True:
-        kwargs = {"userId": "me", "q": "is:unread", "maxResults": 50}
+        kwargs = {"userId": "me", "q": "is:unread category:primary", "maxResults": 50}
         if page_token:
             kwargs["pageToken"] = page_token
         result = svc.users().messages().list(**kwargs).execute()
@@ -70,6 +73,7 @@ def get_next_unread(skip_ids: Optional[set] = None) -> Optional[dict]:
                     userId="me", id=msg["id"], format="full"
                 ).execute()
                 headers = full.get("payload", {}).get("headers", [])
+                body_html, body_plain = _decode_body(full.get("payload", {}))
                 return {
                     "id": full["id"],
                     "thread_id": full["threadId"],
@@ -77,7 +81,8 @@ def get_next_unread(skip_ids: Optional[set] = None) -> Optional[dict]:
                     "sender": _header(headers, "From"),
                     "date": _header(headers, "Date"),
                     "snippet": full.get("snippet", ""),
-                    "body": _decode_body(full.get("payload", {})),
+                    "body_html": body_html,
+                    "body": body_plain,
                     "label_ids": full.get("labelIds", []),
                 }
         page_token = result.get("nextPageToken")

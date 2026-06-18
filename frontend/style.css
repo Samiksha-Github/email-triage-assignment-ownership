@@ -81,6 +81,17 @@ header span { color: var(--muted); font-size: 0.85rem; }
   margin-top: 4px;
 }
 
+.card-body-frame {
+  width: 100%;
+  min-height: 300px;
+  max-height: 480px;
+  border: none;
+  border-top: 1px solid var(--border);
+  margin-top: 4px;
+  background: #fff;
+  border-radius: 0 0 8px 8px;
+}
+
 .card-labels {
   display: flex;
   flex-wrap: wrap;
@@ -100,7 +111,7 @@ header span { color: var(--muted); font-size: 0.85rem; }
 /* Action buttons */
 .actions {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: 1fr 1fr 1fr 1fr;
   gap: 10px;
 }
 
@@ -124,6 +135,7 @@ header span { color: var(--muted); font-size: 0.85rem; }
 .btn-archive { background: var(--archive); color: #fff; }
 .btn-read    { background: var(--read); color: #fff; }
 .btn-label   { background: var(--label-c); color: #fff; }
+.btn-skip    { background: var(--surface2); color: var(--muted); border: 1px solid var(--border); }
 .btn-discuss { background: var(--discuss); color: #fff; grid-column: 1 / -1; }
 
 /* Loading / empty states */

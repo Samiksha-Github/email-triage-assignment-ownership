@@ -44,6 +44,7 @@ def next_message():
 def archive(message_id: str):
     try:
         gmail_client.archive_message(message_id)
+        session_state.mark_seen(message_id)
         return {"ok": True}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
@@ -67,9 +68,16 @@ class LabelBody(BaseModel):
 def label(message_id: str, body: LabelBody):
     try:
         gmail_client.apply_label(message_id, body.label_id)
+        session_state.mark_seen(message_id)
         return {"ok": True}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/messages/{message_id}/skip")
+def skip(message_id: str):
+    session_state.mark_seen(message_id)
+    return {"ok": True}
 
 
 # ── Labels ────────────────────────────────────────────────────────────────────
@@ -83,7 +91,7 @@ def labels():
 
 class DiscussBody(BaseModel):
     message: str
-    model: Literal["ollama", "claude"] = "ollama"
+    model: Literal["ollama", "openai"] = "ollama"
     model_name: Optional[str] = None
     history: list[dict] = []
     email_subject: str = ""
