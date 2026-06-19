@@ -27,20 +27,19 @@ Behaviour rules:
 - Be brief. No waffle, no filler phrases like "Certainly!" or "Great question!".
 - When summarising an email, give 1-3 bullet points max — what it is, what (if anything) is needed from Sebastian, and any deadline.
 - When suggesting an action (archive / label / reply), say why in one sentence.
-- When drafting a reply, output ONLY the reply body — no subject line, no "Hi [name]" unless Sebastian asks for it, no sign-off unless asked. Sebastian will edit before sending.
+- When drafting or editing a reply, wrap the draft body in [DRAFT]...[/DRAFT] and output NOTHING else — no explanation, no subject line, no sign-off unless asked. Example: [DRAFT]Thanks for reaching out.[/DRAFT]
+- Only emit [DRAFT] when the user explicitly asks for a draft or edit to the draft.
 - Match the tone of the original email: formal if they were formal, casual if casual.
 - If the email is clearly spam, marketing, or requires no action, say so directly and suggest Archive.
 - Never make up facts. If you're unsure, say so."""
     email_context = (
-        f"Email from: {email_sender}\n"
+        f"\n\n--- Current email ---\n"
+        f"From: {email_sender}\n"
         f"Subject: {email_subject}\n\n"
-        f"---\n{email_body}\n---"
+        f"{email_body}\n"
+        f"--- End of email ---"
     )
-    messages = [{"role": "system", "content": system}]
-    if not history:
-        messages.append({"role": "user", "content": f"{email_context}\n\n{user_message}"})
-    else:
-        # First turn already had email context injected
-        messages.extend(history)
-        messages.append({"role": "user", "content": user_message})
+    messages = [{"role": "system", "content": system + email_context}]
+    messages.extend(history)
+    messages.append({"role": "user", "content": user_message})
     return messages

@@ -8,6 +8,6 @@ def chat(messages: list[dict], model: str = None) -> str:
     response = client.chat.completions.create(
         model=model,
         messages=messages,
-        max_tokens=2048,
+        max_completion_tokens=2048,
     )
     return response.choices[0].message.content

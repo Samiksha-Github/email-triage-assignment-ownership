@@ -10,7 +10,17 @@
   <header>
     <h1>📬 Email Triage</h1>
     <span id="status-text"></span>
+    <button class="btn-debug-toggle" onclick="toggleDebug()">Debug</button>
   </header>
+
+  <div id="debug-panel" style="display:none">
+    <div class="debug-toolbar">
+      <span>Debug log</span>
+      <button onclick="clearDebug()">Clear</button>
+      <button onclick="toggleDebug()">✕</button>
+    </div>
+    <pre id="debug-output"></pre>
+  </div>
 
   <div id="app">
     <div class="state-loading">

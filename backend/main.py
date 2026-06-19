@@ -15,7 +15,7 @@ app = FastAPI(title="Email Triage")
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[FRONTEND_ORIGIN, "http://localhost:8000", "null"],
+    allow_origins=[FRONTEND_ORIGIN, "http://localhost:8080", "null"],
     allow_methods=["*"],
     allow_headers=["*"],
 )

@@ -3,8 +3,35 @@ const API = "";  // same origin
 let currentMessage = null;
 let labels = [];
 let chatHistory = [];
-let selectedModel = "ollama";  // "ollama" | "openai"
+let selectedModel = "openai";  // "ollama" | "openai"
 let discussOpen = false;
+
+// ── Debug log ──────────────────────────────────────────────────────────────
+const debugLines = [];
+function debugLog(level, msg, detail = null) {
+  const ts = new Date().toLocaleTimeString();
+  const line = detail
+    ? `[${ts}] ${level}: ${msg}\n${typeof detail === "string" ? detail : JSON.stringify(detail, null, 2)}`
+    : `[${ts}] ${level}: ${msg}`;
+  debugLines.push(line);
+  if (debugLines.length > 200) debugLines.shift();
+  const el = document.getElementById("debug-output");
+  if (el) {
+    el.textContent = debugLines.join("\n\n");
+    el.scrollTop = el.scrollHeight;
+  }
+}
+
+function toggleDebug() {
+  const panel = document.getElementById("debug-panel");
+  panel.style.display = panel.style.display === "none" ? "flex" : "none";
+}
+
+function clearDebug() {
+  debugLines.length = 0;
+  const el = document.getElementById("debug-output");
+  if (el) el.textContent = "";
+}
 
 // ── Bootstrap ──────────────────────────────────────────────────────────────
 
@@ -204,28 +231,42 @@ async function sendChat() {
   renderChatMessages();
 
   try {
+    const payload = {
+      message: msg,
+      model: selectedModel,
+      history: chatHistory.slice(0, -1), // exclude the user msg we just added
+      email_subject: currentMessage.subject,
+      email_sender: currentMessage.sender,
+      email_body: currentMessage.body || currentMessage.snippet || "",
+    };
+    debugLog("REQ", `POST /discuss (${selectedModel})`, payload);
     const r = await fetch(`${API}/messages/${currentMessage.id}/discuss`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        message: msg,
-        model: selectedModel,
-        history: chatHistory.slice(0, -1), // exclude the user msg we just added
-        email_subject: currentMessage.subject,
-        email_sender: currentMessage.sender,
-        email_body: currentMessage.body || currentMessage.snippet || "",
-      }),
+      body: JSON.stringify(payload),
     });
-    if (!r.ok) throw new Error(await r.text());
-    const data = await r.json();
-    chatHistory = data.history;
-    renderChatMessages();
-    // Auto-populate draft if the last reply looks like a draft
-    const reply = data.reply;
-    const draftEl = document.getElementById("draft-text");
-    if (draftEl && reply.length > 50) {
-      draftEl.value = reply;
+    const text = await r.text();
+    if (!r.ok) {
+      debugLog("ERR", `HTTP ${r.status}`, text);
+      throw new Error(text);
     }
+    const data = JSON.parse(text);
+    debugLog("RES", "discuss OK", { reply: data.reply?.slice(0, 200) });
+    chatHistory = data.history;
+
+    // Extract [DRAFT]...[/DRAFT] from reply and put it in the draft box
+    const draftMatch = data.reply.match(/\[DRAFT\]([\s\S]*?)\[\/DRAFT\]/);
+    if (draftMatch) {
+      const draftEl = document.getElementById("draft-text");
+      if (draftEl) draftEl.value = draftMatch[1].trim();
+      // Rewrite the history entry to show a clean indicator instead of the raw marker
+      const last = chatHistory[chatHistory.length - 1];
+      if (last?.role === "assistant") {
+        last.content = data.reply.replace(/\[DRAFT\][\s\S]*?\[\/DRAFT\]/, "✏️ _Draft updated in the box below._").trim();
+      }
+    }
+
+    renderChatMessages();
   } catch (e) {
     chatHistory.pop();
     toast(`Error: ${e.message}`);
