@@ -204,14 +204,38 @@ function closeModal() {
 
 // ── Discuss panel ──────────────────────────────────────────────────────────
 
-function openDiscuss() {
+async function openDiscuss() {
   discussOpen = true;
   renderDiscussPanel();
+  // Load smart reply suggestions
+  try {
+    const r = await fetch(`${API}/messages/${currentMessage.id}/smart-replies`);
+    const data = await r.json();
+    if (data.replies?.length) {
+      renderSmartReplies(data.replies);
+    }
+  } catch { /* smart replies are optional */ }
   // Focus the chat input after render
   setTimeout(() => {
     const input = document.getElementById("chat-input");
     if (input) input.focus();
   }, 50);
+}
+
+function renderSmartReplies(replies) {
+  const container = document.getElementById("smart-replies");
+  if (!container) return;
+  container.innerHTML = replies
+    .map(r => `<button class="smart-reply-chip" onclick="useSmartReply(this)">${escHtml(r)}</button>`)
+    .join("");
+}
+
+function useSmartReply(btn) {
+  const draftEl = document.getElementById("draft-text");
+  if (draftEl) draftEl.value = btn.textContent;
+  // Remove the chips after selection
+  const container = document.getElementById("smart-replies");
+  if (container) container.innerHTML = "";
 }
 
 function renderDiscussPanel() {
@@ -234,6 +258,7 @@ function renderDiscussPanel() {
       </div>
       <div class="draft-area">
         <label for="draft-text">Draft reply (editable before saving)</label>
+        <div id="smart-replies" class="smart-replies"></div>
         <textarea id="draft-text" placeholder="AI-suggested reply will appear here, or write your own..."></textarea>
         <div class="draft-actions">
           <button class="btn-save-draft" onclick="saveDraft()">Save as Gmail Draft</button>

@@ -10,6 +10,7 @@ import gmail_client
 import session_state
 import ai_router
 import email_history
+import smart_replies
 from config import FRONTEND_ORIGIN
 
 app = FastAPI(title="Email Triage")
@@ -162,6 +163,21 @@ def draft(message_id: str, body: DraftBody):
         return result
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+
+
+# ── Smart Replies ─────────────────────────────────────────────────────────────
+
+@app.get("/messages/{message_id}/smart-replies")
+def get_smart_replies(message_id: str):
+    email_data = _current_email_cache.get(message_id)
+    if not email_data:
+        return {"replies": []}
+    suggestions = smart_replies.suggest_replies(
+        subject=email_data.get("subject", ""),
+        body=email_data.get("body", email_data.get("snippet", "")),
+        sender=email_data.get("sender", ""),
+    )
+    return {"replies": suggestions}
 
 
 # ── History & Stats ───────────────────────────────────────────────────────────

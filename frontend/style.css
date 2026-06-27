@@ -472,6 +472,29 @@ header h1 {
   color: var(--text-secondary);
 }
 
+.smart-replies {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.smart-reply-chip {
+  padding: 6px 12px;
+  background: var(--surface2);
+  border: 1px solid var(--border);
+  border-radius: 99px;
+  color: var(--text);
+  font-size: 0.75rem;
+  cursor: pointer;
+  transition: border-color var(--transition), background var(--transition);
+  text-align: left;
+}
+
+.smart-reply-chip:hover {
+  border-color: var(--accent);
+  background: var(--accent-subtle);
+}
+
 .draft-area textarea {
   background: var(--surface2);
   border: 1px solid var(--border);
