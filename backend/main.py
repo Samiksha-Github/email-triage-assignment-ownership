@@ -12,6 +12,12 @@ import ai_router
 import email_history
 import smart_replies
 import snooze
+import settings
+import analytics
+import sender_reputation
+import rules_engine
+import streaks
+import personas
 from config import FRONTEND_ORIGIN
 
 app = FastAPI(title="Email Triage")
@@ -40,13 +46,34 @@ _current_email_cache: dict = {}
 
 @app.get("/messages/next")
 def next_message():
-    # Combine session-seen IDs with currently snoozed IDs
     skip_ids = session_state.get_seen_ids() | snooze.get_snoozed_ids()
     msg = gmail_client.get_next_unread(skip_ids=skip_ids)
     if msg is None:
-        return {"done": True, "message": None}
+        return {"done": True, "message": None, "rule_match": None, "sender_suggestion": None}
     _current_email_cache[msg["id"]] = msg
-    return {"done": False, "message": msg}
+
+    # Check rules engine
+    rule_match = None
+    if settings.is_feature_enabled("rules_engine"):
+        rule_match = rules_engine.evaluate(msg)
+
+    # Check sender reputation
+    sender_suggestion = None
+    if settings.is_feature_enabled("sender_reputation"):
+        rep = sender_reputation.get_sender_score(msg.get("sender", ""))
+        if rep.get("suggested_action") and rep.get("confidence", 0) >= 0.7:
+            sender_suggestion = {
+                "action": rep["suggested_action"],
+                "confidence": rep["confidence"],
+                "total": rep["total_from_sender"],
+            }
+
+    return {
+        "done": False,
+        "message": msg,
+        "rule_match": rule_match,
+        "sender_suggestion": sender_suggestion,
+    }
 
 
 @app.post("/messages/{message_id}/archive")
@@ -94,15 +121,16 @@ def skip(message_id: str):
 
 
 def _save_action(message_id: str, action: str, draft_body: str = None):
-    """Save email action to history for RAG context."""
     email_data = _current_email_cache.get(message_id, {"id": message_id})
     email_history.save_email(email_data, action, draft_body)
+    if settings.is_feature_enabled("streaks"):
+        streaks.record_activity()
 
 
 # ── Labels ────────────────────────────────────────────────────────────────────
 
 @app.get("/labels")
-def labels():
+def get_labels():
     return gmail_client.list_labels()
 
 
@@ -121,12 +149,17 @@ class DiscussBody(BaseModel):
 @app.post("/messages/{message_id}/discuss")
 def discuss(message_id: str, body: DiscussBody):
     try:
-        # Search history for relevant past interactions
         rag_context = ""
         search_query = f"{body.email_subject} {body.email_sender} {body.email_body[:200]}"
         past_emails = email_history.search_history(search_query, max_results=3)
         if past_emails:
             rag_context = email_history.format_context_for_ai(past_emails)
+
+        # Get active persona system prompt
+        current_settings = settings.load()
+        persona_id = current_settings.get("ai_persona", "default")
+        persona = personas.get_persona(persona_id)
+        system_prompt = persona["system_prompt"] if persona else None
 
         messages = ai_router.build_discuss_messages(
             email_subject=body.email_subject,
@@ -135,6 +168,7 @@ def discuss(message_id: str, body: DiscussBody):
             history=body.history,
             user_message=body.message,
             rag_context=rag_context,
+            system_prompt_override=system_prompt,
         )
         reply = ai_router.chat(messages, model_backend=body.model, model=body.model_name)
         new_history = body.history + [
@@ -196,6 +230,8 @@ def due_snoozes():
 
 @app.get("/messages/{message_id}/smart-replies")
 def get_smart_replies(message_id: str):
+    if not settings.is_feature_enabled("smart_replies"):
+        return {"replies": []}
     email_data = _current_email_cache.get(message_id)
     if not email_data:
         return {"replies": []}
@@ -205,6 +241,142 @@ def get_smart_replies(message_id: str):
         sender=email_data.get("sender", ""),
     )
     return {"replies": suggestions}
+
+
+# ── Settings ──────────────────────────────────────────────────────────────────
+
+@app.get("/settings")
+def get_settings():
+    s = settings.load()
+    s["persona_list"] = personas.list_personas()
+    return s
+
+
+class SettingsBody(BaseModel):
+    features: Optional[dict] = None
+    theme: Optional[str] = None
+    ai_persona: Optional[str] = None
+    default_model: Optional[str] = None
+
+
+@app.put("/settings")
+def update_settings(body: SettingsBody):
+    current = settings.load()
+    if body.features is not None:
+        current["features"] = {**current.get("features", {}), **body.features}
+    if body.theme is not None:
+        current["theme"] = body.theme
+    if body.ai_persona is not None:
+        current["ai_persona"] = body.ai_persona
+    if body.default_model is not None:
+        current["default_model"] = body.default_model
+    settings.save(current)
+    return current
+
+
+# ── Analytics ─────────────────────────────────────────────────────────────────
+
+@app.get("/analytics")
+def get_analytics():
+    if not settings.is_feature_enabled("analytics"):
+        return {"enabled": False}
+    data = analytics.get_full_analytics()
+    data["enabled"] = True
+    if settings.is_feature_enabled("streaks"):
+        data["streak"] = streaks.get_streak_info()
+    return data
+
+
+# ── Sender Reputation ────────────────────────────────────────────────────────
+
+@app.get("/reputation/{sender_email}")
+def get_reputation(sender_email: str):
+    if not settings.is_feature_enabled("sender_reputation"):
+        return {"enabled": False}
+    return sender_reputation.get_sender_score(sender_email)
+
+
+@app.get("/reputation")
+def all_reputations():
+    if not settings.is_feature_enabled("sender_reputation"):
+        return {"enabled": False, "senders": []}
+    return {"enabled": True, "senders": sender_reputation.get_all_reputations()}
+
+
+# ── Rules Engine ──────────────────────────────────────────────────────────────
+
+@app.get("/rules")
+def get_rules():
+    return rules_engine.get_rules()
+
+
+class RuleBody(BaseModel):
+    field: Literal["sender", "subject", "body"] = "sender"
+    match: Literal["contains", "equals", "domain"] = "contains"
+    value: str
+    action: str = "archive"
+    enabled: bool = True
+
+
+@app.post("/rules")
+def create_rule(body: RuleBody):
+    return rules_engine.add_rule(body.model_dump())
+
+
+@app.put("/rules/{rule_id}")
+def update_rule(rule_id: int, body: RuleBody):
+    result = rules_engine.update_rule(rule_id, body.model_dump())
+    if result is None:
+        raise HTTPException(status_code=404, detail="Rule not found")
+    return result
+
+
+@app.delete("/rules/{rule_id}")
+def delete_rule(rule_id: int):
+    if not rules_engine.delete_rule(rule_id):
+        raise HTTPException(status_code=404, detail="Rule not found")
+    return {"ok": True}
+
+
+# ── Personas ──────────────────────────────────────────────────────────────────
+
+@app.get("/personas")
+def list_all_personas():
+    return personas.list_personas()
+
+
+@app.get("/personas/{persona_id}")
+def get_persona(persona_id: str):
+    p = personas.get_persona(persona_id)
+    if p is None:
+        raise HTTPException(status_code=404, detail="Persona not found")
+    return p
+
+
+class PersonaBody(BaseModel):
+    name: str
+    description: str = ""
+    system_prompt: str
+
+
+@app.post("/personas")
+def create_persona(body: PersonaBody):
+    return personas.create_persona(body.name, body.description, body.system_prompt)
+
+
+@app.put("/personas/{persona_id}")
+def update_persona(persona_id: str, body: PersonaBody):
+    result = personas.update_persona(persona_id, body.model_dump())
+    if result is None:
+        raise HTTPException(status_code=400, detail="Cannot modify built-in persona")
+    return result
+
+
+@app.delete("/personas/{persona_id}")
+def delete_persona(persona_id: str):
+    if not personas.delete_persona(persona_id):
+        raise HTTPException(status_code=400, detail="Cannot delete built-in persona")
+    return {"ok": True}
 
 
 # ── History & Stats ───────────────────────────────────────────────────────────
