@@ -1,8 +1,46 @@
-token.json
-client_secret.json
-.env
+# Python
 __pycache__/
-*.pyc
-*.pyo
+*.py[cod]
+*$py.class
+*.egg-info/
+*.egg
+dist/
+build/
+.eggs/
+
+# Virtual environments
 .venv/
 venv/
+env/
+
+# Environment / secrets
+.env
+*.env.local
+
+# Google OAuth
+token.json
+client_secret*.json
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Build artifacts
+.dist/
+
+# Claude / Cursor IDE integration
+.claude/
+.cursor/
+
+# Data / local storage
+data/
+*.db
+*.sqlite3
