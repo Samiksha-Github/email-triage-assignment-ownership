@@ -4,6 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="description" content="Local-first email triage tool" />
+  <meta name="color-scheme" content="dark light" />
   <title>Email Triage</title>
   <link rel="stylesheet" href="/static/style.css" />
 </head>
@@ -11,7 +12,12 @@
   <header>
     <h1>Email Triage</h1>
     <span id="status-text"></span>
-    <button class="btn-debug-toggle" onclick="toggleDebug()" aria-label="Toggle debug panel">Debug</button>
+    <nav class="header-nav">
+      <button class="header-btn" onclick="showView('triage')" id="nav-triage" aria-label="Triage view">Triage</button>
+      <button class="header-btn" onclick="showView('analytics')" id="nav-analytics" aria-label="Analytics">Analytics</button>
+      <button class="header-btn" onclick="showView('settings')" id="nav-settings" aria-label="Settings">Settings</button>
+      <button class="header-btn" onclick="toggleDebug()" aria-label="Toggle debug panel">Debug</button>
+    </nav>
   </header>
 
   <div id="debug-panel" style="display:none" role="log" aria-label="Debug log">
@@ -29,7 +35,7 @@
     </div>
   </main>
 
-  <div id="label-modal" class="modal-backdrop" style="display:none" role="dialog" aria-label="Label picker">
+  <div id="label-modal" class="modal-backdrop" style="display:none" role="dialog" aria-label="Picker">
     <div class="modal">
       <h3>Apply label</h3>
       <div id="label-list" class="label-list" role="listbox"></div>
