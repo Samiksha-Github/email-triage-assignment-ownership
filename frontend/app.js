@@ -7,6 +7,7 @@ let selectedModel = "openai";  // "ollama" | "openai" | "claude"
 let discussOpen = false;
 
 // ── Debug log ──────────────────────────────────────────────────────────────
+
 const debugLines = [];
 function debugLog(level, msg, detail = null) {
   const ts = new Date().toLocaleTimeString();
@@ -71,16 +72,16 @@ async function loadNextCard() {
       if (frame) frame.srcdoc = data.message.body_html;
     }
   } catch (e) {
-    setApp(`<div class="state-empty"><h2>Error</h2><p>${e.message}</p></div>`);
+    setApp(`<div class="state-empty"><h2>Connection error</h2><p>${escHtml(e.message)}</p></div>`);
   }
 }
 
 function renderEmpty() {
   setApp(`
     <div class="state-empty">
-      <h2>All clear ✓</h2>
-      <p>No more unread messages this session.</p>
-      <button class="btn btn-archive" style="margin-top:24px;width:200px" onclick="loadNextCard()">Check again</button>
+      <h2>Inbox clear</h2>
+      <p>No more unread messages. Nice work.</p>
+      <button class="btn btn-archive" onclick="loadNextCard()">Check again</button>
     </div>
   `);
 }
@@ -108,15 +109,40 @@ function renderCard(msg) {
       ${bodyContent}
     </div>
     <div class="actions">
-      <button class="btn btn-archive" onclick="doArchive()">🗄 Archive</button>
-      <button class="btn btn-read"    onclick="doMarkRead()">✓ Mark Read</button>
-      <button class="btn btn-label"   onclick="openLabelModal()">🏷 Label</button>
-      <button class="btn btn-skip"    onclick="doSkip()">⏭ Skip</button>
-      <button class="btn btn-discuss" onclick="openDiscuss()">💬 Discuss & Answer</button>
+      <button class="btn btn-archive" onclick="doArchive()">Archive<span class="kbd">A</span></button>
+      <button class="btn btn-read"    onclick="doMarkRead()">Mark Read<span class="kbd">R</span></button>
+      <button class="btn btn-label"   onclick="openLabelModal()">Label<span class="kbd">L</span></button>
+      <button class="btn btn-skip"    onclick="doSkip()">Skip<span class="kbd">S</span></button>
+      <button class="btn btn-discuss" onclick="openDiscuss()">Discuss &amp; Draft<span class="kbd">D</span></button>
     </div>
     <div id="discuss-container"></div>
   `);
 }
+
+// ── Keyboard shortcuts ────────────────────────────────────────────────────
+
+document.addEventListener("keydown", (e) => {
+  // Don't trigger shortcuts when typing in inputs
+  const tag = document.activeElement?.tagName;
+  if (tag === "INPUT" || tag === "TEXTAREA") return;
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  if (!currentMessage) return;
+
+  switch (e.key.toLowerCase()) {
+    case "a": e.preventDefault(); doArchive(); break;
+    case "r": e.preventDefault(); doMarkRead(); break;
+    case "l": e.preventDefault(); openLabelModal(); break;
+    case "s": e.preventDefault(); doSkip(); break;
+    case "d": e.preventDefault(); openDiscuss(); break;
+    case "escape":
+      if (document.getElementById("label-modal").style.display !== "none") {
+        closeModal();
+      } else if (discussOpen) {
+        closeDiscuss();
+      }
+      break;
+  }
+});
 
 // ── Actions ────────────────────────────────────────────────────────────────
 
@@ -166,7 +192,7 @@ function openLabelModal() {
   const list = document.getElementById("label-list");
   list.innerHTML = labels
     .filter(l => !["INBOX","SENT","TRASH","SPAM"].includes(l.id))
-    .map(l => `<div class="label-item" onclick="doLabel('${l.id}')">${escHtml(l.name)}</div>`)
+    .map(l => `<div class="label-item" role="option" tabindex="0" onclick="doLabel('${escAttr(l.id)}')" onkeydown="if(event.key==='Enter')doLabel('${escAttr(l.id)}')">${escHtml(l.name)}</div>`)
     .join("");
   document.getElementById("label-modal").style.display = "flex";
 }
@@ -180,6 +206,11 @@ function closeModal() {
 function openDiscuss() {
   discussOpen = true;
   renderDiscussPanel();
+  // Focus the chat input after render
+  setTimeout(() => {
+    const input = document.getElementById("chat-input");
+    if (input) input.focus();
+  }, 50);
 }
 
 function renderDiscussPanel() {
@@ -198,10 +229,10 @@ function renderDiscussPanel() {
       <div class="chat-messages" id="chat-messages"></div>
       <div class="chat-input-area">
         <textarea id="chat-input" placeholder="Ask about this email or say 'draft a reply'..." onkeydown="chatKeydown(event)"></textarea>
-        <button class="btn-send" onclick="sendChat()">Send</button>
+        <button class="btn-send" id="btn-send-chat" onclick="sendChat()">Send</button>
       </div>
       <div class="draft-area">
-        <label>Draft reply (editable before saving)</label>
+        <label for="draft-text">Draft reply (editable before saving)</label>
         <textarea id="draft-text" placeholder="AI-suggested reply will appear here, or write your own..."></textarea>
         <div class="draft-actions">
           <button class="btn-save-draft" onclick="saveDraft()">Save as Gmail Draft</button>
@@ -228,10 +259,12 @@ function closeDiscuss() {
 
 async function sendChat() {
   const input = document.getElementById("chat-input");
+  const sendBtn = document.getElementById("btn-send-chat");
   const msg = input.value.trim();
   if (!msg) return;
   input.value = "";
   input.disabled = true;
+  if (sendBtn) sendBtn.disabled = true;
 
   // Optimistic render
   chatHistory.push({ role: "user", content: msg });
@@ -241,7 +274,7 @@ async function sendChat() {
     const payload = {
       message: msg,
       model: selectedModel,
-      history: chatHistory.slice(0, -1), // exclude the user msg we just added
+      history: chatHistory.slice(0, -1),
       email_subject: currentMessage.subject,
       email_sender: currentMessage.sender,
       email_body: currentMessage.body || currentMessage.snippet || "",
@@ -266,10 +299,9 @@ async function sendChat() {
     if (draftMatch) {
       const draftEl = document.getElementById("draft-text");
       if (draftEl) draftEl.value = draftMatch[1].trim();
-      // Rewrite the history entry to show a clean indicator instead of the raw marker
       const last = chatHistory[chatHistory.length - 1];
       if (last?.role === "assistant") {
-        last.content = data.reply.replace(/\[DRAFT\][\s\S]*?\[\/DRAFT\]/, "✏️ _Draft updated in the box below._").trim();
+        last.content = data.reply.replace(/\[DRAFT\][\s\S]*?\[\/DRAFT\]/, "Draft updated in the box below.").trim();
       }
     }
 
@@ -280,6 +312,7 @@ async function sendChat() {
     renderChatMessages();
   } finally {
     input.disabled = false;
+    if (sendBtn) sendBtn.disabled = false;
     input.focus();
   }
 }
@@ -306,7 +339,6 @@ async function saveDraft() {
   const subject = currentMessage.subject.startsWith("Re:")
     ? currentMessage.subject
     : `Re: ${currentMessage.subject}`;
-  // Extract reply-to address from sender field
   const toMatch = currentMessage.sender.match(/<(.+?)>/);
   const to = toMatch ? toMatch[1] : currentMessage.sender;
   try {
@@ -321,7 +353,7 @@ async function saveDraft() {
       }),
     });
     if (!r.ok) throw new Error(await r.text());
-    toast("Draft saved to Gmail ✓");
+    toast("Draft saved to Gmail");
   } catch (e) {
     toast(`Failed: ${e.message}`);
   }
@@ -363,7 +395,7 @@ function escAttr(s) {
     .replace(/'/g, "&#39;");
 }
 
-// Close modal on backdrop click
+// Close modal on backdrop click or Escape
 document.getElementById("label-modal").addEventListener("click", e => {
   if (e.target === e.currentTarget) closeModal();
 });

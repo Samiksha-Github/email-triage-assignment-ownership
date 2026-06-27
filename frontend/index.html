@@ -3,40 +3,41 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="description" content="Local-first email triage tool" />
   <title>Email Triage</title>
   <link rel="stylesheet" href="/static/style.css" />
 </head>
 <body>
   <header>
-    <h1>📬 Email Triage</h1>
+    <h1>Email Triage</h1>
     <span id="status-text"></span>
-    <button class="btn-debug-toggle" onclick="toggleDebug()">Debug</button>
+    <button class="btn-debug-toggle" onclick="toggleDebug()" aria-label="Toggle debug panel">Debug</button>
   </header>
 
-  <div id="debug-panel" style="display:none">
+  <div id="debug-panel" style="display:none" role="log" aria-label="Debug log">
     <div class="debug-toolbar">
       <span>Debug log</span>
       <button onclick="clearDebug()">Clear</button>
-      <button onclick="toggleDebug()">✕</button>
+      <button onclick="toggleDebug()" aria-label="Close debug panel">Close</button>
     </div>
     <pre id="debug-output"></pre>
   </div>
 
-  <div id="app">
+  <main id="app">
     <div class="state-loading">
       <div class="spinner"></div>
     </div>
-  </div>
+  </main>
 
-  <div id="label-modal" class="modal-backdrop" style="display:none">
+  <div id="label-modal" class="modal-backdrop" style="display:none" role="dialog" aria-label="Label picker">
     <div class="modal">
-      <h3>Sort to label</h3>
-      <div id="label-list" class="label-list"></div>
+      <h3>Apply label</h3>
+      <div id="label-list" class="label-list" role="listbox"></div>
       <button class="modal-close" onclick="closeModal()">Cancel</button>
     </div>
   </div>
 
-  <div id="toast" class="toast"></div>
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
   <script src="/static/app.js"></script>
 </body>
