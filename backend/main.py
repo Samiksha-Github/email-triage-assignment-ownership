@@ -9,6 +9,7 @@ import os
 import gmail_client
 import session_state
 import ai_router
+import email_history
 from config import FRONTEND_ORIGIN
 
 app = FastAPI(title="Email Triage")
@@ -32,11 +33,15 @@ if os.path.isdir(FRONTEND_DIR):
 
 # ── Messages ──────────────────────────────────────────────────────────────────
 
+_current_email_cache: dict = {}
+
+
 @app.get("/messages/next")
 def next_message():
     msg = gmail_client.get_next_unread()
     if msg is None:
         return {"done": True, "message": None}
+    _current_email_cache[msg["id"]] = msg
     return {"done": False, "message": msg}
 
 
@@ -45,6 +50,7 @@ def archive(message_id: str):
     try:
         gmail_client.archive_message(message_id)
         session_state.mark_seen(message_id)
+        _save_action(message_id, "archive")
         return {"ok": True}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
@@ -55,6 +61,7 @@ def mark_read(message_id: str):
     try:
         gmail_client.mark_read(message_id)
         session_state.mark_seen(message_id)
+        _save_action(message_id, "mark-read")
         return {"ok": True}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
@@ -69,6 +76,7 @@ def label(message_id: str, body: LabelBody):
     try:
         gmail_client.apply_label(message_id, body.label_id)
         session_state.mark_seen(message_id)
+        _save_action(message_id, f"label:{body.label_id}")
         return {"ok": True}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
@@ -77,7 +85,14 @@ def label(message_id: str, body: LabelBody):
 @app.post("/messages/{message_id}/skip")
 def skip(message_id: str):
     session_state.mark_seen(message_id)
+    _save_action(message_id, "skip")
     return {"ok": True}
+
+
+def _save_action(message_id: str, action: str, draft_body: str = None):
+    """Save email action to history for RAG context."""
+    email_data = _current_email_cache.get(message_id, {"id": message_id})
+    email_history.save_email(email_data, action, draft_body)
 
 
 # ── Labels ────────────────────────────────────────────────────────────────────
@@ -102,15 +117,22 @@ class DiscussBody(BaseModel):
 @app.post("/messages/{message_id}/discuss")
 def discuss(message_id: str, body: DiscussBody):
     try:
+        # Search history for relevant past interactions
+        rag_context = ""
+        search_query = f"{body.email_subject} {body.email_sender} {body.email_body[:200]}"
+        past_emails = email_history.search_history(search_query, max_results=3)
+        if past_emails:
+            rag_context = email_history.format_context_for_ai(past_emails)
+
         messages = ai_router.build_discuss_messages(
             email_subject=body.email_subject,
             email_sender=body.email_sender,
             email_body=body.email_body,
             history=body.history,
             user_message=body.message,
+            rag_context=rag_context,
         )
         reply = ai_router.chat(messages, model_backend=body.model, model=body.model_name)
-        # Build updated history to return to client
         new_history = body.history + [
             {"role": "user", "content": body.message},
             {"role": "assistant", "content": reply},
@@ -136,6 +158,30 @@ def draft(message_id: str, body: DraftBody):
             subject=body.subject,
             body=body.body,
         )
+        _save_action(message_id, "draft", draft_body=body.body)
         return result
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+
+
+# ── History & Stats ───────────────────────────────────────────────────────────
+
+@app.get("/history/stats")
+def history_stats():
+    return email_history.get_history_stats()
+
+
+@app.get("/history/recent")
+def recent_history(n: int = 10):
+    return email_history.get_recent_emails(n)
+
+
+class SearchBody(BaseModel):
+    query: str
+    max_results: int = 5
+
+
+@app.post("/history/search")
+def search_history(body: SearchBody):
+    results = email_history.search_history(body.query, body.max_results)
+    return {"results": results, "count": len(results)}

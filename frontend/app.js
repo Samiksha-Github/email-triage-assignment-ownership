@@ -40,6 +40,7 @@ async function init() {
   [labels] = await Promise.all([
     fetchLabels(),
     loadNextCard(),
+    loadStats(),
   ]);
 }
 
@@ -393,6 +394,19 @@ function escAttr(s) {
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
     .replace(/'/g, "&#39;");
+}
+
+// ── Stats ──────────────────────────────────────────────────────────────────
+
+async function loadStats() {
+  try {
+    const r = await fetch(`${API}/history/stats`);
+    const stats = await r.json();
+    const el = document.getElementById("status-text");
+    if (el && stats.total > 0) {
+      el.textContent = `${stats.total} emails triaged`;
+    }
+  } catch { /* stats are optional */ }
 }
 
 // Close modal on backdrop click or Escape

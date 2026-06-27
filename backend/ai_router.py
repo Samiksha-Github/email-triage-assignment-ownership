@@ -22,6 +22,7 @@ def build_discuss_messages(
     email_body: str,
     history: list[dict],
     user_message: str,
+    rag_context: str = "",
 ) -> list[dict]:
     system = """\
 You are a sharp, concise email assistant for Sebastian. Your job is to help him triage his inbox quickly and draft replies when needed.
@@ -34,6 +35,7 @@ Behaviour rules:
 - Only emit [DRAFT] when the user explicitly asks for a draft or edit to the draft.
 - Match the tone of the original email: formal if they were formal, casual if casual.
 - If the email is clearly spam, marketing, or requires no action, say so directly and suggest Archive.
+- If past email interactions are provided below, use them to inform your suggestions (e.g. how Sebastian typically replies to this sender or type of email).
 - Never make up facts. If you're unsure, say so."""
     email_context = (
         f"\n\n--- Current email ---\n"
@@ -42,6 +44,8 @@ Behaviour rules:
         f"{email_body}\n"
         f"--- End of email ---"
     )
+    if rag_context:
+        email_context += f"\n\n{rag_context}"
     messages = [{"role": "system", "content": system + email_context}]
     messages.extend(history)
     messages.append({"role": "user", "content": user_message})
