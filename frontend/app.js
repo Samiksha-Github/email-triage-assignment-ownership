@@ -3,7 +3,7 @@ const API = "";  // same origin
 let currentMessage = null;
 let labels = [];
 let chatHistory = [];
-let selectedModel = "openai";  // "ollama" | "openai"
+let selectedModel = "openai";  // "ollama" | "openai" | "claude"
 let discussOpen = false;
 
 // ── Debug log ──────────────────────────────────────────────────────────────
@@ -65,6 +65,11 @@ async function loadNextCard() {
     }
     currentMessage = data.message;
     renderCard(data.message);
+    // Set iframe srcdoc via DOM to avoid attribute escaping issues
+    if (data.message.body_html) {
+      const frame = document.getElementById("email-frame");
+      if (frame) frame.srcdoc = data.message.body_html;
+    }
   } catch (e) {
     setApp(`<div class="state-empty"><h2>Error</h2><p>${e.message}</p></div>`);
   }
@@ -89,7 +94,7 @@ function renderCard(msg) {
     }).join("");
 
   const bodyContent = msg.body_html
-    ? `<iframe class="card-body-frame" sandbox="allow-same-origin" srcdoc="${escAttr(msg.body_html)}"></iframe>`
+    ? `<iframe class="card-body-frame" sandbox="" id="email-frame"></iframe>`
     : `<div class="card-body">${escHtml(msg.body || msg.snippet || "")}</div>`;
 
   setApp(`
@@ -187,6 +192,7 @@ function renderDiscussPanel() {
         <div class="model-toggle">
           <button id="btn-ollama" class="${selectedModel === "ollama" ? "active" : ""}" onclick="setModel('ollama')">Ollama</button>
           <button id="btn-openai" class="${selectedModel === "openai" ? "active" : ""}" onclick="setModel('openai')">OpenAI</button>
+          <button id="btn-claude" class="${selectedModel === "claude" ? "active" : ""}" onclick="setModel('claude')">Claude</button>
         </div>
       </div>
       <div class="chat-messages" id="chat-messages"></div>
@@ -211,6 +217,7 @@ function setModel(model) {
   selectedModel = model;
   document.getElementById("btn-ollama").className = model === "ollama" ? "active" : "";
   document.getElementById("btn-openai").className = model === "openai" ? "active" : "";
+  document.getElementById("btn-claude").className = model === "claude" ? "active" : "";
 }
 
 function closeDiscuss() {
@@ -348,7 +355,12 @@ function escHtml(s) {
 }
 
 function escAttr(s) {
-  return String(s).replace(/&/g, "&amp;").replace(/"/g, "&quot;");
+  return String(s)
+    .replace(/&/g, "&amp;")
+    .replace(/"/g, "&quot;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/'/g, "&#39;");
 }
 
 // Close modal on backdrop click

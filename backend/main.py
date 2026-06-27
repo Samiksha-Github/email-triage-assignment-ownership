@@ -91,7 +91,7 @@ def labels():
 
 class DiscussBody(BaseModel):
     message: str
-    model: Literal["ollama", "openai"] = "ollama"
+    model: Literal["ollama", "openai", "claude"] = "ollama"
     model_name: Optional[str] = None
     history: list[dict] = []
     email_subject: str = ""

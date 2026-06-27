@@ -1,15 +1,18 @@
 from typing import Literal
 import ollama_client
 import openai_client
+import claude_client
 
 
 def chat(
     messages: list[dict],
-    model_backend: Literal["ollama", "openai"] = "ollama",
+    model_backend: Literal["ollama", "openai", "claude"] = "ollama",
     model: str = None,
 ) -> str:
     if model_backend == "openai":
         return openai_client.chat(messages, model=model)
+    if model_backend == "claude":
+        return claude_client.chat(messages, model=model)
     return ollama_client.chat(messages, model=model)
 
 
