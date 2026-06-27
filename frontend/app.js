@@ -113,6 +113,7 @@ function renderCard(msg) {
       <button class="btn btn-archive" onclick="doArchive()">Archive<span class="kbd">A</span></button>
       <button class="btn btn-read"    onclick="doMarkRead()">Mark Read<span class="kbd">R</span></button>
       <button class="btn btn-label"   onclick="openLabelModal()">Label<span class="kbd">L</span></button>
+      <button class="btn btn-snooze"  onclick="openSnoozeMenu()">Snooze<span class="kbd">Z</span></button>
       <button class="btn btn-skip"    onclick="doSkip()">Skip<span class="kbd">S</span></button>
       <button class="btn btn-discuss" onclick="openDiscuss()">Discuss &amp; Draft<span class="kbd">D</span></button>
     </div>
@@ -133,6 +134,7 @@ document.addEventListener("keydown", (e) => {
     case "a": e.preventDefault(); doArchive(); break;
     case "r": e.preventDefault(); doMarkRead(); break;
     case "l": e.preventDefault(); openLabelModal(); break;
+    case "z": e.preventDefault(); openSnoozeMenu(); break;
     case "s": e.preventDefault(); doSkip(); break;
     case "d": e.preventDefault(); openDiscuss(); break;
     case "escape":
@@ -190,6 +192,7 @@ async function action(path, body) {
 // ── Label modal ────────────────────────────────────────────────────────────
 
 function openLabelModal() {
+  document.querySelector(".modal h3").textContent = "Apply label";
   const list = document.getElementById("label-list");
   list.innerHTML = labels
     .filter(l => !["INBOX","SENT","TRASH","SPAM"].includes(l.id))
@@ -200,6 +203,31 @@ function openLabelModal() {
 
 function closeModal() {
   document.getElementById("label-modal").style.display = "none";
+}
+
+// ── Snooze menu ───────────────────────────────────────────────────────────
+
+function openSnoozeMenu() {
+  const options = [
+    { label: "1 hour",     hours: 1 },
+    { label: "3 hours",    hours: 3 },
+    { label: "Tomorrow",   hours: 24 },
+    { label: "Next week",  hours: 168 },
+  ];
+  const list = document.getElementById("label-list");
+  const modal = document.getElementById("label-modal");
+  document.querySelector(".modal h3").textContent = "Snooze until";
+  list.innerHTML = options
+    .map(o => `<div class="label-item" role="option" tabindex="0" onclick="doSnooze(${o.hours})" onkeydown="if(event.key==='Enter')doSnooze(${o.hours})">${escHtml(o.label)}</div>`)
+    .join("");
+  modal.style.display = "flex";
+}
+
+async function doSnooze(hours) {
+  closeModal();
+  await action(`/messages/${currentMessage.id}/snooze`, { hours });
+  toast(`Snoozed for ${hours >= 24 ? Math.round(hours / 24) + "d" : hours + "h"}`);
+  loadNextCard();
 }
 
 // ── Discuss panel ──────────────────────────────────────────────────────────

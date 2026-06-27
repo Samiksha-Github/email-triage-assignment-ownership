@@ -217,6 +217,7 @@ header h1 {
 .btn-archive { background: var(--green-subtle); color: var(--green); border: 1px solid oklch(0.3 0.04 155); }
 .btn-read    { background: var(--blue-subtle); color: var(--blue); border: 1px solid oklch(0.3 0.04 240); }
 .btn-label   { background: var(--amber-subtle); color: var(--amber); border: 1px solid oklch(0.3 0.04 75); }
+.btn-snooze  { background: var(--purple-subtle); color: var(--purple); border: 1px solid oklch(0.3 0.04 310); }
 .btn-skip    { background: var(--surface2); color: var(--text-secondary); border: 1px solid var(--border); }
 .btn-discuss {
   flex-basis: 100%;

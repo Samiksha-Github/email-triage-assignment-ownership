@@ -11,6 +11,7 @@ import session_state
 import ai_router
 import email_history
 import smart_replies
+import snooze
 from config import FRONTEND_ORIGIN
 
 app = FastAPI(title="Email Triage")
@@ -39,7 +40,9 @@ _current_email_cache: dict = {}
 
 @app.get("/messages/next")
 def next_message():
-    msg = gmail_client.get_next_unread()
+    # Combine session-seen IDs with currently snoozed IDs
+    skip_ids = session_state.get_seen_ids() | snooze.get_snoozed_ids()
+    msg = gmail_client.get_next_unread(skip_ids=skip_ids)
     if msg is None:
         return {"done": True, "message": None}
     _current_email_cache[msg["id"]] = msg
@@ -163,6 +166,30 @@ def draft(message_id: str, body: DraftBody):
         return result
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+
+
+# ── Snooze ────────────────────────────────────────────────────────────────────
+
+class SnoozeBody(BaseModel):
+    hours: int = 3
+
+
+@app.post("/messages/{message_id}/snooze")
+def snooze_message(message_id: str, body: SnoozeBody):
+    entry = snooze.snooze_email(message_id, body.hours)
+    session_state.mark_seen(message_id)
+    _save_action(message_id, f"snooze:{body.hours}h")
+    return {"ok": True, "wake_at": entry["wake_at"]}
+
+
+@app.get("/snooze/list")
+def list_snoozed():
+    return snooze.list_snoozed()
+
+
+@app.get("/snooze/due")
+def due_snoozes():
+    return snooze.get_due_snoozes()
 
 
 # ── Smart Replies ─────────────────────────────────────────────────────────────
