@@ -11,14 +11,33 @@ Most email clients optimize for volume. Email Triage optimizes for *decisions*. 
 
 ## Features
 
-- **One-at-a-time triage** -- focus on a single email, decide, move on
-- **AI-powered discussion** -- ask questions about the email, get summaries, draft replies
-- **Three AI backends** -- Ollama (local/private), OpenAI, or Claude
-- **Gmail draft creation** -- AI-drafted replies save directly as Gmail drafts
-- **Label management** -- apply your existing Gmail labels from a quick picker
-- **Dark theme** -- easy on the eyes during late-night inbox zero sessions
-- **No database** -- stateless by design, resets on restart
-- **No emails deleted or auto-sent** -- safe to experiment with
+**Core triage**
+- One-at-a-time email cards with keyboard shortcuts (A/R/L/Z/S/D)
+- Archive, mark read, label, snooze, skip, or discuss with AI
+- Gmail draft creation -- AI-drafted replies save directly as drafts
+- Email snooze with configurable defer times (1h, 3h, tomorrow, next week)
+
+**AI assistant**
+- Three backends: Ollama (local/private), OpenAI, or Claude
+- Smart reply suggestions based on email content patterns
+- RAG-powered context: past email interactions inform AI suggestions
+- Customizable AI personas (Default, Professional, Casual, Terse, or create your own)
+
+**Automation**
+- Email rules engine: auto-triage based on sender, subject, or body patterns
+- Sender reputation scoring: auto-suggest actions based on past behavior
+- Rule match and reputation banners shown on each email card
+
+**Insights**
+- Triage analytics dashboard: daily volume sparkline, action distribution, top senders
+- Daily streak tracking with best-streak record
+- Per-sender action history
+
+**Customization**
+- Dark and light themes
+- Settings page to toggle every feature on/off
+- Default model and AI persona selection
+- All data stored locally in simple JSON files
 
 ## Quick Start
 
@@ -73,15 +92,17 @@ uvicorn main:app --reload --port 8080
 
 Open [http://localhost:8080](http://localhost:8080)
 
-## Actions
+## Keyboard Shortcuts
 
-| Button | What it does |
-|--------|-------------|
-| Archive | Removes from inbox, moves to next |
-| Mark Read | Clears unread flag, skips for this session |
-| Label | Pick from your Gmail labels |
-| Skip | Move to next without changing anything |
-| Discuss & Answer | Chat with AI about the email, draft a reply |
+| Key | Action |
+|-----|--------|
+| `A` | Archive |
+| `R` | Mark read |
+| `L` | Open label picker |
+| `Z` | Snooze |
+| `S` | Skip |
+| `D` | Open discuss & draft |
+| `Esc` | Close modal/panel |
 
 ## AI Backends
 
@@ -96,23 +117,39 @@ Open [http://localhost:8080](http://localhost:8080)
 ```
 email-triage/
   backend/
-    main.py           # FastAPI server and routes
-    config.py          # Environment config
-    gmail_client.py    # Gmail API wrapper
-    ai_router.py       # AI backend dispatcher
-    openai_client.py   # OpenAI integration
-    claude_client.py   # Anthropic Claude integration
-    ollama_client.py   # Ollama (local) integration
-    auth.py            # Google OAuth flow
-    session_state.py   # In-memory session tracking
-    setup_auth.py      # One-time auth setup script
+    main.py              # FastAPI server and routes
+    config.py             # Environment config
+    gmail_client.py       # Gmail API wrapper
+    ai_router.py          # AI backend dispatcher
+    openai_client.py      # OpenAI integration
+    claude_client.py      # Anthropic Claude integration
+    ollama_client.py      # Ollama (local) integration
+    auth.py               # Google OAuth flow
+    session_state.py      # In-memory session tracking
+    email_history.py      # Local email history + RAG search
+    smart_replies.py      # Pattern-based reply suggestions
+    snooze.py             # Email snooze manager
+    settings.py           # Persistent settings manager
+    analytics.py          # Triage analytics engine
+    sender_reputation.py  # Sender reputation scoring
+    rules_engine.py       # Email auto-triage rules
+    streaks.py            # Daily streak tracking
+    personas.py           # AI persona management
+    setup_auth.py         # One-time auth setup script
   frontend/
-    index.html         # Single-page app
-    app.js             # Frontend logic
-    style.css          # Dark theme styles
-  .env.example         # Environment template
-  requirements.txt     # Python dependencies
-  run.sh / run.bat     # Startup scripts
+    index.html            # Single-page app
+    app.js                # Frontend logic (triage, analytics, settings views)
+    style.css             # Dark + light theme styles
+  data/                   # Local storage (gitignored)
+    email_history.jsonl   # Triage history for RAG
+    settings.json         # User preferences
+    rules.json            # Email rules
+    snoozed.json          # Snoozed emails
+    streaks.json          # Streak data
+    personas.json         # Custom AI personas
+  .env.example            # Environment template
+  requirements.txt        # Python dependencies
+  run.sh / run.bat        # Startup scripts
 ```
 
 ## License
