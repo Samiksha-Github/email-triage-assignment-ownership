@@ -39,6 +39,7 @@ desktop.ini
 # Claude / Cursor IDE integration
 .claude/
 .cursor/
+.impeccable/
 
 # Data / local storage
 data/
