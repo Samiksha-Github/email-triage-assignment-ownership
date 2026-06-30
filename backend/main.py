@@ -18,6 +18,7 @@ import sender_reputation
 import rules_engine
 import streaks
 import personas
+import ai_suggest
 from config import FRONTEND_ORIGIN
 
 app = FastAPI(title="Email Triage")
@@ -45,8 +46,12 @@ _current_email_cache: dict = {}
 
 
 @app.get("/messages/next")
-def next_message():
+def next_message(exclude: Optional[str] = None):
+    # `exclude` lets the client peek 1 email ahead (prefetch) without marking
+    # the currently-shown email as seen.
     skip_ids = session_state.get_seen_ids() | snooze.get_snoozed_ids()
+    if exclude:
+        skip_ids = skip_ids | {exclude}
     msg = gmail_client.get_next_unread(skip_ids=skip_ids)
     if msg is None:
         return {"done": True, "message": None, "rule_match": None, "sender_suggestion": None}
@@ -74,6 +79,50 @@ def next_message():
         "rule_match": rule_match,
         "sender_suggestion": sender_suggestion,
     }
+
+
+class SuggestBody(BaseModel):
+    model: Literal["ollama", "openai", "claude"] = "openai"
+    model_name: Optional[str] = None
+
+
+@app.post("/messages/{message_id}/suggest")
+def suggest(message_id: str, body: SuggestBody):
+    email_data = _current_email_cache.get(message_id)
+    if not email_data:
+        return {"suggestion": None}
+    try:
+        suggestion = ai_suggest.suggest_action(
+            email_data, model_backend=body.model, model=body.model_name
+        )
+        return {"suggestion": suggestion}
+    except Exception as e:
+        # A failed model call shouldn't break triage; just offer no suggestion.
+        return {"suggestion": None, "error": str(e)}
+
+
+class UndoBody(BaseModel):
+    action: str
+
+
+@app.post("/messages/{message_id}/undo")
+def undo(message_id: str, body: UndoBody):
+    action = body.action
+    try:
+        if action == "archive":
+            gmail_client.unarchive_message(message_id)
+        elif action == "mark-read":
+            gmail_client.mark_unread(message_id)
+        elif action.startswith("label:"):
+            gmail_client.remove_label(message_id, action.split(":", 1)[1])
+        elif action.startswith("snooze:"):
+            snooze.cancel_snooze(message_id)
+        # "skip" needs no Gmail change.
+        session_state.unmark_seen(message_id)
+        email_history.remove_last_action(message_id)
+        return {"ok": True}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
 
 
 @app.post("/messages/{message_id}/archive")

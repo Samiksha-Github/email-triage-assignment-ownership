@@ -7,6 +7,10 @@ def mark_seen(message_id: str) -> None:
     _marked_read_ids.add(message_id)
 
 
+def unmark_seen(message_id: str) -> None:
+    _marked_read_ids.discard(message_id)
+
+
 def is_seen(message_id: str) -> bool:
     return message_id in _marked_read_ids
 

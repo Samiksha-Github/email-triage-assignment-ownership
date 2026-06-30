@@ -11,6 +11,11 @@
 <body>
   <header>
     <h1>Email Triage</h1>
+    <div class="model-toggle header-model" id="header-model" role="group" aria-label="AI model">
+      <button data-model="ollama" onclick="setModel('ollama')">Ollama</button>
+      <button data-model="openai" onclick="setModel('openai')">OpenAI</button>
+      <button data-model="claude" onclick="setModel('claude')">Claude</button>
+    </div>
     <span id="status-text"></span>
     <nav class="header-nav">
       <button class="header-btn" onclick="showView('triage')" id="nav-triage" aria-label="Triage view">Triage</button>
@@ -19,6 +24,8 @@
       <button class="header-btn" onclick="toggleDebug()" aria-label="Toggle debug panel">Debug</button>
     </nav>
   </header>
+
+  <div id="undo-bar" class="undo-bar" style="display:none" role="region" aria-label="Undo recent actions"></div>
 
   <div id="debug-panel" style="display:none" role="log" aria-label="Debug log">
     <div class="debug-toolbar">

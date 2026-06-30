@@ -98,6 +98,14 @@ def archive_message(message_id: str) -> None:
     ).execute()
 
 
+def unarchive_message(message_id: str) -> None:
+    _service().users().messages().modify(
+        userId="me",
+        id=message_id,
+        body={"addLabelIds": ["INBOX"]},
+    ).execute()
+
+
 def mark_read(message_id: str) -> None:
     _service().users().messages().modify(
         userId="me",
@@ -106,11 +114,27 @@ def mark_read(message_id: str) -> None:
     ).execute()
 
 
+def mark_unread(message_id: str) -> None:
+    _service().users().messages().modify(
+        userId="me",
+        id=message_id,
+        body={"addLabelIds": ["UNREAD"]},
+    ).execute()
+
+
 def apply_label(message_id: str, label_id: str) -> None:
     _service().users().messages().modify(
         userId="me",
         id=message_id,
         body={"addLabelIds": [label_id]},
+    ).execute()
+
+
+def remove_label(message_id: str, label_id: str) -> None:
+    _service().users().messages().modify(
+        userId="me",
+        id=message_id,
+        body={"removeLabelIds": [label_id]},
     ).execute()
 
 

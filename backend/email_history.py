@@ -39,6 +39,27 @@ def save_email(email: dict, action: str, draft_body: str = None) -> None:
         f.write(json.dumps(record, ensure_ascii=False) + "\n")
 
 
+def remove_last_action(message_id: str) -> bool:
+    """Drop the most recent history record for a message (used by undo).
+
+    Keeps reputation/analytics accurate when an action is reversed.
+    """
+    if not HISTORY_FILE.exists():
+        return False
+    with open(HISTORY_FILE, "r", encoding="utf-8") as f:
+        lines = [l for l in f if l.strip()]
+    for i in range(len(lines) - 1, -1, -1):
+        try:
+            if json.loads(lines[i]).get("id") == message_id:
+                del lines[i]
+                with open(HISTORY_FILE, "w", encoding="utf-8") as f:
+                    f.writelines(lines)
+                return True
+        except json.JSONDecodeError:
+            continue
+    return False
+
+
 def search_history(query: str, max_results: int = MAX_SEARCH_RESULTS) -> list[dict]:
     """Search email history using keyword matching.
 
