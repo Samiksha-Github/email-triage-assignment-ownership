@@ -7,6 +7,9 @@ let selectedModel = "openai";
 let discussOpen = false;
 let appSettings = {};
 let currentView = "triage";
+let currentSuggestion = null;
+let undoStack = []; // last (max 2) reversible actions, newest last
+let prefetch = null; // { data, suggestion: Promise } warmed-up next email, 1 ahead
 
 // ── Debug log ──────────────────────────────────────────────────────────────
 
@@ -43,6 +46,7 @@ async function init() {
   renderDemoBanner();
   applyTheme(appSettings.theme || "dark");
   selectedModel = appSettings.default_model || "openai";
+  highlightModel();
   [labels] = await Promise.all([
     fetchLabels(),
     loadNextCard(),
@@ -124,28 +128,73 @@ function updateNavHighlight() {
 
 // ── Card rendering ─────────────────────────────────────────────────────────
 
+// Fresh fetch from the server (init, view switch, undo, "check again").
+// Discards any prefetch so we never show a stale email here.
 async function loadNextCard() {
   currentView = "triage";
   updateNavHighlight();
   setApp(`<div class="state-loading"><div class="spinner"></div></div>`);
-  discussOpen = false;
-  chatHistory = [];
-
+  prefetch = null;
   try {
-    const r = await fetch(`${API}/messages/next`);
-    const data = await r.json();
-    if (data.done || !data.message) {
-      renderEmpty();
-      return;
-    }
-    currentMessage = data.message;
-    renderCard(data.message, data.rule_match, data.sender_suggestion);
-    if (data.message.body_html) {
-      const frame = document.getElementById("email-frame");
-      if (frame) frame.srcdoc = data.message.body_html;
-    }
+    const data = await fetchMessage(null);
+    renderMessageData(data);
   } catch (e) {
     setApp(`<div class="state-empty"><h2>Connection error</h2><p>${escHtml(e.message)}</p></div>`);
+  }
+}
+
+// Advance after an action: use the warmed-up next email if we have one,
+// otherwise fall back to a normal fetch.
+function advanceCard() {
+  if (prefetch && prefetch.data) {
+    const { data, suggestion } = prefetch;
+    prefetch = null;
+    renderMessageData(data, suggestion);
+  } else {
+    loadNextCard();
+  }
+}
+
+async function fetchMessage(excludeId) {
+  const url = excludeId
+    ? `${API}/messages/next?exclude=${encodeURIComponent(excludeId)}`
+    : `${API}/messages/next`;
+  const r = await fetch(url);
+  return await r.json();
+}
+
+// Render a /messages/next payload. `suggestionPromise` is supplied when the
+// email was prefetched; otherwise we kick off a fresh suggestion call.
+function renderMessageData(data, suggestionPromise = null) {
+  currentView = "triage";
+  updateNavHighlight();
+  discussOpen = false;
+  chatHistory = [];
+  currentSuggestion = null;
+
+  if (data.done || !data.message) {
+    renderEmpty();
+    return;
+  }
+  currentMessage = data.message;
+  renderCard(data.message, data.rule_match, data.sender_suggestion);
+  if (data.message.body_html) {
+    const frame = document.getElementById("email-frame");
+    if (frame) frame.srcdoc = data.message.body_html;
+  }
+  attachSuggestion(suggestionPromise || fetchSuggestionFor(data.message.id), data.message.id);
+  prefetchNext(data.message.id);
+}
+
+// Warm up the next email + its suggestion, 1 ahead only.
+async function prefetchNext(currentId) {
+  prefetch = null;
+  try {
+    const data = await fetchMessage(currentId);
+    const suggestion = data.message ? fetchSuggestionFor(data.message.id) : Promise.resolve(null);
+    prefetch = { data, suggestion };
+  } catch {
+    prefetch = null;
   }
 }
 
@@ -189,6 +238,9 @@ function renderCard(msg, ruleMatch, senderSuggestion) {
   }
 
   setApp(`
+    <div id="ai-suggestion" class="ai-suggestion loading">
+      <span class="ai-spinner"></span> Thinking about this one…
+    </div>
     ${banners}
     <div class="card">
       <div class="card-meta">
@@ -216,6 +268,122 @@ function applyRuleAction(action) {
   else if (action === "mark-read") doMarkRead();
   else if (action === "skip") doSkip();
   else if (action.startsWith("label:")) doLabel(action.replace("label:", ""));
+  else if (action.startsWith("snooze:")) doSnooze(parseInt(action.split(":")[1]) || 3);
+  // Bare verb from sender-reputation (specific label/duration unknown) -> let user pick.
+  else if (action === "label") openLabelModal();
+  else if (action === "snooze") openSnoozeMenu();
+  else if (action === "reply") openDiscuss();
+}
+
+// ── AI suggestion ──────────────────────────────────────────────────────────
+
+const ACTION_LABELS = {
+  "archive": "Archive", "mark-read": "Mark read", "skip": "Skip",
+  "snooze": "Snooze", "label": "Label", "reply": "Reply",
+};
+
+// Fire the suggestion request and return the value (used live and for prefetch).
+async function fetchSuggestionFor(msgId) {
+  const r = await fetch(`${API}/messages/${msgId}/suggest`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ model: selectedModel }),
+  });
+  const data = await r.json();
+  return data.suggestion || null;
+}
+
+// Resolve a suggestion promise into the banner, ignoring it if the user moved on.
+async function attachSuggestion(promise, msgId) {
+  const el = document.getElementById("ai-suggestion");
+  try {
+    const suggestion = await promise;
+    if (!currentMessage || currentMessage.id !== msgId) return;
+    if (suggestion) {
+      currentSuggestion = suggestion;
+      renderSuggestion(suggestion);
+    } else if (el) {
+      el.style.display = "none";
+    }
+  } catch {
+    if (el) el.style.display = "none";
+  }
+}
+
+function renderSuggestion(s) {
+  const el = document.getElementById("ai-suggestion");
+  if (!el) return;
+  const label = ACTION_LABELS[s.action] || s.action;
+  el.className = "ai-suggestion";
+  el.innerHTML = `
+    <div class="ai-text">
+      <span class="ai-badge">AI</span>
+      Suggested: <strong>${escHtml(label)}</strong>
+      ${s.reason ? `<span class="ai-reason">— ${escHtml(s.reason)}</span>` : ""}
+    </div>
+    <button class="ai-apply" onclick="applySuggestion()">Apply <span class="kbd">Space</span></button>
+  `;
+}
+
+function applySuggestion() {
+  if (!currentSuggestion) return;
+  applyRuleAction(currentSuggestion.action);
+}
+
+// ── Model selector ─────────────────────────────────────────────────────────
+
+function highlightModel() {
+  document.querySelectorAll("[data-model]").forEach(b =>
+    b.classList.toggle("active", b.dataset.model === selectedModel));
+}
+
+// ── Undo ───────────────────────────────────────────────────────────────────
+
+function pushUndo(id, action, msg) {
+  undoStack.push({ id, action, msg }); // keep the email so undo can show it again
+  if (undoStack.length > 2) undoStack.shift(); // keep only the last two
+  renderUndoBar();
+}
+
+function renderUndoBar() {
+  const bar = document.getElementById("undo-bar");
+  if (!bar) return;
+  if (!undoStack.length) { bar.style.display = "none"; bar.innerHTML = ""; return; }
+  bar.style.display = "flex";
+  // Newest first; the first button is the most recent action.
+  const ordered = undoStack.slice().reverse();
+  bar.innerHTML = `<span class="undo-label">Undo &amp; go back:</span>` + ordered.map((u, i) => {
+    const verb = u.action.split(":")[0];
+    const label = ACTION_LABELS[verb] || verb;
+    const subj = (u.msg?.subject || "(no subject)").slice(0, 34);
+    const rank = i === 0 ? "Most recent" : "One before";
+    return `<button class="undo-btn" onclick="doUndo('${escAttr(u.id)}','${escAttr(u.action)}')" title="Undo ${escHtml(label)} of &quot;${escAttr(u.msg?.subject || "")}&quot;">
+      <span class="undo-rank">↶ ${escHtml(rank)} · ${escHtml(label)}</span>
+      <span class="undo-subj">${escHtml(subj)}</span>
+    </button>`;
+  }).join("");
+}
+
+async function doUndo(id, action) {
+  const entry = undoStack.find(u => u.id === id && u.action === action);
+  try {
+    const r = await fetch(`${API}/messages/${id}/undo`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action }),
+    });
+    if (!r.ok) throw new Error(await r.text());
+    undoStack = undoStack.filter(u => !(u.id === id && u.action === action));
+    renderUndoBar();
+    prefetch = null; // undo re-queues an email; re-evaluate what's next
+    toast("Undone — showing it again");
+    // Go back: re-render the undone email so the user can re-decide.
+    if (entry?.msg) {
+      renderMessageData({ done: false, message: entry.msg, rule_match: null, sender_suggestion: null });
+    }
+  } catch (e) {
+    toast(`Undo failed: ${e.message}`);
+  }
 }
 
 // ── Keyboard shortcuts ────────────────────────────────────────────────────
@@ -227,6 +395,7 @@ document.addEventListener("keydown", (e) => {
   if (currentView !== "triage" || !currentMessage) return;
 
   switch (e.key.toLowerCase()) {
+    case " ": e.preventDefault(); applySuggestion(); break;
     case "a": e.preventDefault(); doArchive(); break;
     case "r": e.preventDefault(); doMarkRead(); break;
     case "l": e.preventDefault(); openLabelModal(); break;
@@ -243,28 +412,36 @@ document.addEventListener("keydown", (e) => {
 // ── Actions ────────────────────────────────────────────────────────────────
 
 async function doArchive() {
-  await action(`/messages/${currentMessage.id}/archive`, {});
+  const id = currentMessage.id;
+  await action(`/messages/${id}/archive`, {});
+  pushUndo(id, "archive", currentMessage);
   toast("Archived");
-  loadNextCard();
+  advanceCard();
 }
 
 async function doMarkRead() {
-  await action(`/messages/${currentMessage.id}/mark-read`, {});
+  const id = currentMessage.id;
+  await action(`/messages/${id}/mark-read`, {});
+  pushUndo(id, "mark-read", currentMessage);
   toast("Marked read");
-  loadNextCard();
+  advanceCard();
 }
 
 async function doSkip() {
-  await action(`/messages/${currentMessage.id}/skip`, {});
+  const id = currentMessage.id;
+  await action(`/messages/${id}/skip`, {});
+  pushUndo(id, "skip", currentMessage);
   toast("Skipped");
-  loadNextCard();
+  advanceCard();
 }
 
 async function doLabel(labelId) {
   closeModal();
-  await action(`/messages/${currentMessage.id}/label`, { label_id: labelId });
+  const id = currentMessage.id;
+  await action(`/messages/${id}/label`, { label_id: labelId });
+  pushUndo(id, `label:${labelId}`, currentMessage);
   toast("Label applied");
-  loadNextCard();
+  advanceCard();
 }
 
 async function action(path, body) {
@@ -317,9 +494,11 @@ function openSnoozeMenu() {
 
 async function doSnooze(hours) {
   closeModal();
-  await action(`/messages/${currentMessage.id}/snooze`, { hours });
+  const id = currentMessage.id;
+  await action(`/messages/${id}/snooze`, { hours });
+  pushUndo(id, `snooze:${hours}`, currentMessage);
   toast(`Snoozed for ${hours >= 24 ? Math.round(hours / 24) + "d" : hours + "h"}`);
-  loadNextCard();
+  advanceCard();
 }
 
 // ── Discuss panel ──────────────────────────────────────────────────────────
@@ -363,9 +542,9 @@ function renderDiscussPanel() {
       <div class="discuss-header">
         <h3>Discuss &amp; Draft</h3>
         <div class="model-toggle">
-          <button id="btn-ollama" class="${selectedModel === "ollama" ? "active" : ""}" onclick="setModel('ollama')">Ollama</button>
-          <button id="btn-openai" class="${selectedModel === "openai" ? "active" : ""}" onclick="setModel('openai')">OpenAI</button>
-          <button id="btn-claude" class="${selectedModel === "claude" ? "active" : ""}" onclick="setModel('claude')">Claude</button>
+          <button data-model="ollama" class="${selectedModel === "ollama" ? "active" : ""}" onclick="setModel('ollama')">Ollama</button>
+          <button data-model="openai" class="${selectedModel === "openai" ? "active" : ""}" onclick="setModel('openai')">OpenAI</button>
+          <button data-model="claude" class="${selectedModel === "claude" ? "active" : ""}" onclick="setModel('claude')">Claude</button>
         </div>
       </div>
       <div class="chat-messages" id="chat-messages"></div>
@@ -389,9 +568,9 @@ function renderDiscussPanel() {
 
 function setModel(model) {
   selectedModel = model;
-  document.getElementById("btn-ollama").className = model === "ollama" ? "active" : "";
-  document.getElementById("btn-openai").className = model === "openai" ? "active" : "";
-  document.getElementById("btn-claude").className = model === "claude" ? "active" : "";
+  highlightModel();
+  prefetch = null; // warmed suggestion used the old model; re-fetch on next advance
+  saveSettings({ default_model: model }); // persist; it's the primary selector now
 }
 
 function closeDiscuss() {
@@ -705,6 +884,7 @@ async function changeTheme(theme) {
 async function changeDefaultModel(model) {
   await saveSettings({ default_model: model });
   selectedModel = model;
+  highlightModel();
   toast(`Default model: ${model}`);
 }
 
