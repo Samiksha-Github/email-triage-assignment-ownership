@@ -4,10 +4,41 @@ A local-first web app for triaging your Gmail inbox one message at a time. No cl
 
 ![Python](https://img.shields.io/badge/python-3.10+-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
+![Demo mode](https://img.shields.io/badge/demo%20mode-no%20setup%20needed-orange)
+
+![Email Triage — triage view](docs/screenshots/triage.png)
 
 ## Why
 
 Most email clients optimize for volume. Email Triage optimizes for *decisions*. It shows you one unread email at a time and asks: archive, label, reply, or skip? Pair it with a local LLM (Ollama) or a cloud model (OpenAI / Claude) to draft replies without leaving the flow.
+
+## Try it in 30 seconds (no Gmail, no API key)
+
+Demo mode ships a realistic sample inbox and a fully local AI assistant, so you can play with the whole triage loop before connecting anything:
+
+```bash
+git clone https://github.com/your-username/email-triage.git
+cd email-triage
+python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\activate
+pip install -r requirements.txt
+cd backend && DEMO_MODE=1 uvicorn main:app --port 8080
+```
+
+Open [http://localhost:8080](http://localhost:8080). You'll get a seeded inbox, populated analytics, sender-reputation hints, and keyless AI drafts — nothing leaves your machine. Hit **Reset demo** any time to start over. When you're ready for real email, follow [Quick Start](#quick-start) below; demo mode turns itself off automatically once you authenticate.
+
+## Screenshots
+
+| Triage card with reputation hints | Discuss & draft (keyless in demo) |
+|---|---|
+| ![Triage](docs/screenshots/triage.png) | ![Discuss and draft](docs/screenshots/discuss.png) |
+
+| Analytics dashboard | Settings |
+|---|---|
+| ![Analytics](docs/screenshots/analytics.png) | ![Settings](docs/screenshots/settings.png) |
+
+Light theme too:
+
+![Light theme](docs/screenshots/triage-light.png)
 
 ## Features
 
@@ -38,6 +69,12 @@ Most email clients optimize for volume. Email Triage optimizes for *decisions*. 
 - Settings page to toggle every feature on/off
 - Default model and AI persona selection
 - All data stored locally in simple JSON files
+
+**Demo mode**
+- Built-in sample inbox + seeded analytics/reputation — runs with zero setup
+- Keyless local AI for summaries and drafts (no API key needed)
+- One-click **Reset demo** to restore the sample state
+- Auto-disables once you connect a real Gmail account
 
 ## Quick Start
 
@@ -135,11 +172,14 @@ email-triage/
     rules_engine.py       # Email auto-triage rules
     streaks.py            # Daily streak tracking
     personas.py           # AI persona management
+    demo_data.py          # Sample inbox + seed data + keyless AI (demo mode)
     setup_auth.py         # One-time auth setup script
   frontend/
     index.html            # Single-page app
     app.js                # Frontend logic (triage, analytics, settings views)
     style.css             # Dark + light theme styles
+  docs/
+    screenshots/          # README screenshots
   data/                   # Local storage (gitignored)
     email_history.jsonl   # Triage history for RAG
     settings.json         # User preferences

@@ -4,6 +4,8 @@ from typing import Optional
 from googleapiclient.discovery import build
 from auth import get_credentials
 from session_state import get_seen_ids
+from config import DEMO_MODE
+import demo_data
 
 
 def _service():
@@ -11,6 +13,8 @@ def _service():
 
 
 def list_labels() -> list[dict]:
+    if DEMO_MODE:
+        return demo_data.LABELS
     result = _service().users().labels().list(userId="me").execute()
     labels = result.get("labels", [])
     # Filter to user-created labels and some system ones that are useful
@@ -57,6 +61,11 @@ def _header(headers: list[dict], name: str) -> str:
 
 def get_next_unread(skip_ids: Optional[set] = None) -> Optional[dict]:
     skip_ids = skip_ids or get_seen_ids()
+    if DEMO_MODE:
+        for msg in demo_data.INBOX:
+            if msg["id"] not in skip_ids:
+                return dict(msg)
+        return None
     svc = _service()
     page_token = None
     while True:
@@ -91,6 +100,8 @@ def get_next_unread(skip_ids: Optional[set] = None) -> Optional[dict]:
 
 
 def archive_message(message_id: str) -> None:
+    if DEMO_MODE:
+        return
     _service().users().messages().modify(
         userId="me",
         id=message_id,
@@ -99,6 +110,8 @@ def archive_message(message_id: str) -> None:
 
 
 def mark_read(message_id: str) -> None:
+    if DEMO_MODE:
+        return
     _service().users().messages().modify(
         userId="me",
         id=message_id,
@@ -107,6 +120,8 @@ def mark_read(message_id: str) -> None:
 
 
 def apply_label(message_id: str, label_id: str) -> None:
+    if DEMO_MODE:
+        return
     _service().users().messages().modify(
         userId="me",
         id=message_id,
@@ -115,6 +130,8 @@ def apply_label(message_id: str, label_id: str) -> None:
 
 
 def create_draft(thread_id: str, to: str, subject: str, body: str) -> dict:
+    if DEMO_MODE:
+        return {"draft_id": f"demo-draft-{thread_id}"}
     message = email_lib.message.EmailMessage()
     message["To"] = to
     message["Subject"] = subject

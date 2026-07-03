@@ -40,6 +40,7 @@ function clearDebug() {
 
 async function init() {
   await loadSettings();
+  renderDemoBanner();
   applyTheme(appSettings.theme || "dark");
   selectedModel = appSettings.default_model || "openai";
   [labels] = await Promise.all([
@@ -81,6 +82,27 @@ async function saveSettings(updates) {
 
 function featureEnabled(name) {
   return appSettings?.features?.[name] !== false;
+}
+
+// ── Demo mode ───────────────────────────────────────────────────────────────
+
+function renderDemoBanner() {
+  const banner = document.getElementById("demo-banner");
+  if (!banner) return;
+  banner.style.display = appSettings.demo_mode ? "flex" : "none";
+  document.body.classList.toggle("has-demo-banner", !!appSettings.demo_mode);
+}
+
+async function resetDemo() {
+  try {
+    await fetch(`${API}/demo/reset`, { method: "POST" });
+    toast("Demo reset — sample inbox restored");
+    await loadStats();
+    if (currentView === "analytics") renderAnalytics();
+    else loadNextCard();
+  } catch (e) {
+    toast(`Reset failed: ${e.message}`);
+  }
 }
 
 // ── View navigation ───────────────────────────────────────────────────────

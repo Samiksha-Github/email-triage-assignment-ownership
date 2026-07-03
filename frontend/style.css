@@ -83,6 +83,57 @@ body {
   transition: background 300ms ease-out, color 300ms ease-out;
 }
 
+/* ── Demo banner ────────────────────────────────────────────────── */
+
+.demo-banner {
+  width: 100%;
+  max-width: 640px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 16px;
+  padding: 10px 14px;
+  background: var(--amber-subtle);
+  border: 1px solid color-mix(in oklch, var(--amber) 35%, transparent);
+  border-radius: var(--radius);
+  font-size: 0.8125rem;
+  color: var(--text);
+}
+
+.demo-text { flex: 1; line-height: 1.4; }
+.demo-text strong { color: var(--amber); }
+
+.demo-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--amber);
+  flex-shrink: 0;
+  box-shadow: 0 0 0 0 color-mix(in oklch, var(--amber) 60%, transparent);
+  animation: demo-pulse 2.2s ease-out infinite;
+}
+
+@keyframes demo-pulse {
+  0%   { box-shadow: 0 0 0 0 color-mix(in oklch, var(--amber) 55%, transparent); }
+  70%  { box-shadow: 0 0 0 7px transparent; }
+  100% { box-shadow: 0 0 0 0 transparent; }
+}
+
+.demo-reset {
+  flex-shrink: 0;
+  background: transparent;
+  color: var(--amber);
+  border: 1px solid color-mix(in oklch, var(--amber) 45%, transparent);
+  border-radius: var(--radius-sm);
+  padding: 4px 10px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background var(--transition);
+}
+
+.demo-reset:hover { background: color-mix(in oklch, var(--amber) 18%, transparent); }
+
 /* ── Header ─────────────────────────────────────────────────────── */
 
 header {

@@ -2,6 +2,8 @@ from typing import Literal
 import ollama_client
 import openai_client
 import claude_client
+import demo_data
+from config import DEMO_MODE
 
 
 def chat(
@@ -9,6 +11,8 @@ def chat(
     model_backend: Literal["ollama", "openai", "claude"] = "ollama",
     model: str = None,
 ) -> str:
+    if DEMO_MODE:
+        return demo_data.demo_reply(messages)
     if model_backend == "openai":
         return openai_client.chat(messages, model=model)
     if model_backend == "claude":

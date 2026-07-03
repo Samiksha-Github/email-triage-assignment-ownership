@@ -18,3 +18,22 @@ GMAIL_SCOPES = [
     "https://www.googleapis.com/auth/gmail.modify",
     "https://www.googleapis.com/auth/gmail.compose",
 ]
+
+
+def _resolve_demo_mode() -> bool:
+    """Demo mode lets the app run with a built-in sample inbox and a keyless AI,
+    so anyone can try it without Gmail OAuth or API keys.
+
+    DEMO_MODE=1/true/yes  -> force demo
+    DEMO_MODE=0/false/no  -> force live Gmail
+    unset                 -> auto: demo when no OAuth token exists yet
+    """
+    raw = os.getenv("DEMO_MODE", "").strip().lower()
+    if raw in ("1", "true", "yes", "on"):
+        return True
+    if raw in ("0", "false", "no", "off"):
+        return False
+    return not os.path.exists(TOKEN_PATH)
+
+
+DEMO_MODE = _resolve_demo_mode()

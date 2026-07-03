@@ -20,6 +20,15 @@
     </nav>
   </header>
 
+  <div id="demo-banner" class="demo-banner" style="display:none" role="status">
+    <span class="demo-dot"></span>
+    <span class="demo-text">
+      <strong>Demo mode</strong> — sample inbox, no Gmail connected. AI replies are
+      generated locally (no API key). Triage away; nothing leaves your machine.
+    </span>
+    <button class="demo-reset" onclick="resetDemo()" title="Restore the sample inbox and dashboards">Reset demo</button>
+  </div>
+
   <div id="debug-panel" style="display:none" role="log" aria-label="Debug log">
     <div class="debug-toolbar">
       <span>Debug log</span>

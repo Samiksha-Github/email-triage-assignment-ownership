@@ -18,9 +18,13 @@ import sender_reputation
 import rules_engine
 import streaks
 import personas
-from config import FRONTEND_ORIGIN
+import demo_data
+from config import FRONTEND_ORIGIN, DEMO_MODE
 
 app = FastAPI(title="Email Triage")
+
+if DEMO_MODE:
+    demo_data.ensure_seeded()
 
 app.add_middleware(
     CORSMiddleware,
@@ -249,7 +253,19 @@ def get_smart_replies(message_id: str):
 def get_settings():
     s = settings.load()
     s["persona_list"] = personas.list_personas()
+    s["demo_mode"] = DEMO_MODE
     return s
+
+
+@app.post("/demo/reset")
+def reset_demo():
+    """Clear demo-seeded history and the in-session triage state, so the sample
+    inbox and dashboards return to their first-run look."""
+    if not DEMO_MODE:
+        raise HTTPException(status_code=400, detail="Not running in demo mode")
+    demo_data.reset()
+    session_state._marked_read_ids.clear()
+    return {"ok": True}
 
 
 class SettingsBody(BaseModel):

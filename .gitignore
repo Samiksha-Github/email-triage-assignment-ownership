@@ -45,3 +45,7 @@ desktop.ini
 data/
 *.db
 *.sqlite3
+
+# Node (not part of this Python project)
+node_modules/
+package-lock.json
