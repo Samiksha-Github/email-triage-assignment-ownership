@@ -12,6 +12,8 @@ import re
 from datetime import datetime
 from pathlib import Path
 
+import atomicio
+
 DATA_DIR = Path(__file__).parent.parent / "data"
 HISTORY_FILE = DATA_DIR / "email_history.jsonl"
 MAX_SEARCH_RESULTS = 5
@@ -52,8 +54,7 @@ def remove_last_action(message_id: str) -> bool:
         try:
             if json.loads(lines[i]).get("id") == message_id:
                 del lines[i]
-                with open(HISTORY_FILE, "w", encoding="utf-8") as f:
-                    f.writelines(lines)
+                atomicio.write_text(HISTORY_FILE, "".join(lines))
                 return True
         except json.JSONDecodeError:
             continue

@@ -3,6 +3,7 @@ import ollama_client
 import openai_client
 import claude_client
 import demo_data
+import personas
 from config import DEMO_MODE
 
 
@@ -20,19 +21,8 @@ def chat(
     return ollama_client.chat(messages, model=model)
 
 
-DEFAULT_SYSTEM_PROMPT = """\
-You are a sharp, concise email assistant. Your job is to help triage the inbox quickly and draft replies when needed.
-
-Behaviour rules:
-- Be brief. No waffle, no filler phrases like "Certainly!" or "Great question!".
-- When summarising an email, give 1-3 bullet points max — what it is, what (if anything) is needed, and any deadline.
-- When suggesting an action (archive / label / reply), say why in one sentence.
-- When drafting or editing a reply, wrap the draft body in [DRAFT]...[/DRAFT] and output NOTHING else.
-- Only emit [DRAFT] when the user explicitly asks for a draft or edit to the draft.
-- Match the tone of the original email: formal if they were formal, casual if casual.
-- If the email is clearly spam, marketing, or requires no action, say so directly and suggest Archive.
-- If past email interactions are provided below, use them to inform your suggestions.
-- Never make up facts. If you're unsure, say so."""
+# Single source of truth: the built-in "default" persona (avoids drift).
+DEFAULT_SYSTEM_PROMPT = personas.BUILTIN_PERSONAS["default"]["system_prompt"]
 
 
 def build_discuss_messages(

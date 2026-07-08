@@ -2,6 +2,41 @@
 
 A running log of what was proposed, decided, and built — and why. Newest first.
 
+## 2026-07-08
+
+### FABLE.md audit — fixing findings in order of importance
+Worked through the external audit in `FABLE.md`, marking each item `done` in place. New standing routine: **commit + push at every break before review** (in addition to the existing session-end routine), and screenshot+3-sentence blurb in `docs/screenshots/` for demo-worthy visible changes.
+
+**§1 Bugs — all 16 fixed:**
+- **1.1** Snooze no longer `mark_seen`s the email (it stayed hidden until restart); `/messages/next` sweeps due snoozes so they reappear when due.
+- **1.2** Demo-mode guards added to `unarchive_message`/`mark_unread`/`remove_label` — undo no longer triggers a real OAuth flow (crash/hang).
+- **1.3** `currentMessage=null` on inbox-clear so keyboard shortcuts stop re-acting on the last email.
+- **1.4/1.15** Prefetch race fixed with a generation token; discarded prefetch suggestions get a `.catch` (no unhandled rejection).
+- **1.5** Demo AI now answers the triage prompt with deterministic `{action,reason}` JSON — the headline suggestion feature works offline.
+- **1.6** Removed all interpolated inline-`onclick` JS strings (XSS/quoting vector); switched to `data-*` + one delegated click/keydown handler.
+- **1.7** `get_credentials(interactive=False)` raises `AuthRequired` in-request instead of launching a browser flow; only `setup_auth.py` runs it interactively.
+- **1.8** `run.sh` mirrors `run.bat`: demo fallback when no client secret, prefers `.venv` only if it actually has uvicorn.
+- **1.9** Pydantic `model_` protected-namespace warning silenced via `ConfigDict(protected_namespaces=())`.
+- **1.10** `await fetchLabels()` before first card so badges show names, not raw IDs.
+- **1.11** Case-insensitive `Re:` detection when drafting.
+- **1.12** Drafts set `In-Reply-To`/`References` and prefer `Reply-To`; messages now carry those headers.
+- **1.13** Sender rules match on parsed address/domain (subdomains included); `equals` compares the bare address.
+- **1.14** Demo reset also clears snoozes + streaks; added public `session_state.reset()`.
+- **1.16** In-memory email cache capped (LRU-ish, 30); `suggest`/`smart-replies`/`_save_action` fall back to `gmail_client.get_message()` on a miss.
+
+**§2 Architecture (curated, high-value/low-risk):**
+- **2.1** Confirmed under git.
+- **2.2** No duplicate secrets remained; documented the `gmail.modify` blast radius + no-auth/localhost caveat in the README.
+- **2.4** Atomic whole-file writes via new `backend/atomicio.py` (temp + `os.replace`) across settings/personas/rules/snooze/streaks and the `email_history` undo rewrite — a crash mid-write can't corrupt/lose data. Per-module locks deferred.
+- **2.5** Cached the Gmail discovery client and the OpenAI/Anthropic SDK clients (were rebuilt per call).
+- **2.9** CORS: dropped `"null"` and the stale `:5173` default; same-origin `:8080` only.
+- **2.11** `_http_error()` maps exceptions to short human messages (Ollama down / bad key / auth expired) and logs the full trace server-side.
+- **2.12** `ai_router.DEFAULT_SYSTEM_PROMPT` now references the built-in default persona instead of a byte-copy.
+- **2.10** Startup prints a clear DEMO-vs-LIVE + "restart to go live" hint. Re-eval-on-request deferred.
+- **§4.8** Demo seeding uses a `data/.demo_seeded` marker instead of scanning history each startup (with a migration guard so existing installs don't double-seed).
+
+**Deferred (with reasons):** 2.3 SQLite, 2.6 async, 2.7 pin deps, 2.13 dead endpoints (several are features §3/§5 wants surfaced, not deleted). §3 UI/UX and §5 features not yet started.
+
 ## 2026-06-30
 
 ### OAuth token recovery (bugfix)

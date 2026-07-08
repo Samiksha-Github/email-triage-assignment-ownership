@@ -8,6 +8,8 @@ import json
 from datetime import datetime, timedelta
 from pathlib import Path
 
+import atomicio
+
 DATA_DIR = Path(__file__).parent.parent / "data"
 STREAKS_FILE = DATA_DIR / "streaks.json"
 
@@ -27,9 +29,7 @@ def _load() -> dict:
 
 
 def _save(data: dict):
-    _ensure_data_dir()
-    with open(STREAKS_FILE, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2, ensure_ascii=False)
+    atomicio.write_json(STREAKS_FILE, data)
 
 
 def record_activity() -> dict:
@@ -74,6 +74,11 @@ def _compute_current_streak(days: list[str]) -> int:
             break
 
     return streak
+
+
+def clear_all() -> None:
+    """Wipe streak history (used by demo reset)."""
+    STREAKS_FILE.unlink(missing_ok=True)
 
 
 def get_streak_info() -> dict:

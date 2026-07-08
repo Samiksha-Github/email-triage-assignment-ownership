@@ -2,10 +2,12 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 from typing import Literal, Optional
+import logging
 import os
 
+import auth
 import gmail_client
 import session_state
 import ai_router
@@ -23,13 +25,33 @@ import demo_data
 from config import FRONTEND_ORIGIN, DEMO_MODE
 
 app = FastAPI(title="Email Triage")
+log = logging.getLogger("email_triage")
+
+
+def _http_error(e: Exception) -> HTTPException:
+    """Map a raw exception to a short, human error (full trace stays in the log)."""
+    log.exception("request failed")
+    if isinstance(e, auth.AuthRequired):
+        return HTTPException(503, str(e))
+    low = str(e).lower()
+    if "11434" in low or "ollama" in low or ("connect" in low and "refused" in low):
+        return HTTPException(503, "Ollama isn't reachable — is it running?")
+    if "api key" in low or "authentication" in low or "unauthorized" in low or "401" in low:
+        return HTTPException(502, "AI request failed — check the model's API key.")
+    return HTTPException(500, "Something went wrong handling that request.")
 
 if DEMO_MODE:
     demo_data.ensure_seeded()
+    print("[email-triage] DEMO mode: sample inbox + keyless AI. "
+          "Add token.json (setup_auth.py) and RESTART to go live.")
+else:
+    print("[email-triage] LIVE Gmail mode.")
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[FRONTEND_ORIGIN, "http://localhost:8080", "null"],
+    # Frontend is served same-origin from :8080. Dropped "null" (any file:// page
+    # could call the unauthenticated API) and the stale :5173 default.
+    allow_origins=[FRONTEND_ORIGIN, "http://localhost:8080", "http://127.0.0.1:8080"],
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -47,19 +69,37 @@ if os.path.isdir(FRONTEND_DIR):
 # ── Messages ──────────────────────────────────────────────────────────────────
 
 _current_email_cache: dict = {}
+_CACHE_MAX = 30  # keep the last N viewed emails; full HTML bodies add up otherwise
+
+
+def _cache_email(msg: dict) -> None:
+    _current_email_cache[msg["id"]] = msg
+    while len(_current_email_cache) > _CACHE_MAX:
+        _current_email_cache.pop(next(iter(_current_email_cache)))
+
+
+def _get_email(message_id: str) -> Optional[dict]:
+    """Cached email, falling back to a fresh Gmail fetch (e.g. after a restart)."""
+    email_data = _current_email_cache.get(message_id)
+    if email_data is None:
+        email_data = gmail_client.get_message(message_id)
+        if email_data:
+            _cache_email(email_data)
+    return email_data
 
 
 @app.get("/messages/next")
 def next_message(exclude: Optional[str] = None):
     # `exclude` lets the client peek 1 email ahead (prefetch) without marking
     # the currently-shown email as seen.
+    snooze.get_due_snoozes()  # sweep expired snoozes so they drop out of the hidden set
     skip_ids = session_state.get_seen_ids() | snooze.get_snoozed_ids()
     if exclude:
         skip_ids = skip_ids | {exclude}
     msg = gmail_client.get_next_unread(skip_ids=skip_ids)
     if msg is None:
         return {"done": True, "message": None, "rule_match": None, "sender_suggestion": None}
-    _current_email_cache[msg["id"]] = msg
+    _cache_email(msg)
 
     # Check rules engine
     rule_match = None
@@ -86,13 +126,14 @@ def next_message(exclude: Optional[str] = None):
 
 
 class SuggestBody(BaseModel):
+    model_config = ConfigDict(protected_namespaces=())
     model: Literal["ollama", "openai", "claude"] = "openai"
     model_name: Optional[str] = None
 
 
 @app.post("/messages/{message_id}/suggest")
 def suggest(message_id: str, body: SuggestBody):
-    email_data = _current_email_cache.get(message_id)
+    email_data = _get_email(message_id)
     if not email_data:
         return {"suggestion": None}
     try:
@@ -126,7 +167,7 @@ def undo(message_id: str, body: UndoBody):
         email_history.remove_last_action(message_id)
         return {"ok": True}
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        raise _http_error(e)
 
 
 @app.post("/messages/{message_id}/archive")
@@ -137,7 +178,7 @@ def archive(message_id: str):
         _save_action(message_id, "archive")
         return {"ok": True}
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        raise _http_error(e)
 
 
 @app.post("/messages/{message_id}/mark-read")
@@ -148,7 +189,7 @@ def mark_read(message_id: str):
         _save_action(message_id, "mark-read")
         return {"ok": True}
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        raise _http_error(e)
 
 
 class LabelBody(BaseModel):
@@ -163,7 +204,7 @@ def label(message_id: str, body: LabelBody):
         _save_action(message_id, f"label:{body.label_id}")
         return {"ok": True}
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        raise _http_error(e)
 
 
 @app.post("/messages/{message_id}/skip")
@@ -174,7 +215,7 @@ def skip(message_id: str):
 
 
 def _save_action(message_id: str, action: str, draft_body: str = None):
-    email_data = _current_email_cache.get(message_id, {"id": message_id})
+    email_data = _get_email(message_id) or {"id": message_id}
     email_history.save_email(email_data, action, draft_body)
     if settings.is_feature_enabled("streaks"):
         streaks.record_activity()
@@ -190,6 +231,7 @@ def get_labels():
 # ── Discuss & Draft ───────────────────────────────────────────────────────────
 
 class DiscussBody(BaseModel):
+    model_config = ConfigDict(protected_namespaces=())
     message: str
     model: Literal["ollama", "openai", "claude"] = "ollama"
     model_name: Optional[str] = None
@@ -230,7 +272,7 @@ def discuss(message_id: str, body: DiscussBody):
         ]
         return {"reply": reply, "history": new_history}
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        raise _http_error(e)
 
 
 class DraftBody(BaseModel):
@@ -238,6 +280,7 @@ class DraftBody(BaseModel):
     to: str
     subject: str
     thread_id: str
+    in_reply_to: str = ""
 
 
 @app.post("/messages/{message_id}/draft")
@@ -248,11 +291,12 @@ def draft(message_id: str, body: DraftBody):
             to=body.to,
             subject=body.subject,
             body=body.body,
+            in_reply_to=body.in_reply_to,
         )
         _save_action(message_id, "draft", draft_body=body.body)
         return result
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        raise _http_error(e)
 
 
 # ── Snooze ────────────────────────────────────────────────────────────────────
@@ -264,7 +308,8 @@ class SnoozeBody(BaseModel):
 @app.post("/messages/{message_id}/snooze")
 def snooze_message(message_id: str, body: SnoozeBody):
     entry = snooze.snooze_email(message_id, body.hours)
-    session_state.mark_seen(message_id)
+    # Don't mark_seen: the snoozed set already hides it, and marking it seen would
+    # keep it hidden even after the snooze expires (until a server restart).
     _save_action(message_id, f"snooze:{body.hours}h")
     return {"ok": True, "wake_at": entry["wake_at"]}
 
@@ -285,7 +330,7 @@ def due_snoozes():
 def get_smart_replies(message_id: str):
     if not settings.is_feature_enabled("smart_replies"):
         return {"replies": []}
-    email_data = _current_email_cache.get(message_id)
+    email_data = _get_email(message_id)
     if not email_data:
         return {"replies": []}
     suggestions = smart_replies.suggest_replies(
@@ -313,7 +358,7 @@ def reset_demo():
     if not DEMO_MODE:
         raise HTTPException(status_code=400, detail="Not running in demo mode")
     demo_data.reset()
-    session_state._marked_read_ids.clear()
+    session_state.reset()
     return {"ok": True}
 
 

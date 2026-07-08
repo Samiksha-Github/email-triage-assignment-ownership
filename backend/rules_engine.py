@@ -12,6 +12,9 @@ import json
 import re
 from pathlib import Path
 
+import atomicio
+from sender_reputation import _extract_email, _extract_domain
+
 DATA_DIR = Path(__file__).parent.parent / "data"
 RULES_FILE = DATA_DIR / "rules.json"
 
@@ -31,9 +34,7 @@ def _load_rules() -> list[dict]:
 
 
 def _save_rules(rules: list[dict]):
-    _ensure_data_dir()
-    with open(RULES_FILE, "w", encoding="utf-8") as f:
-        json.dump(rules, f, indent=2, ensure_ascii=False)
+    atomicio.write_json(RULES_FILE, rules)
 
 
 def get_rules() -> list[dict]:
@@ -108,15 +109,23 @@ def evaluate(email: dict) -> dict | None:
         else:
             continue
 
+        # For sender rules, compare against the parsed address/domain, not the
+        # raw "Name <email>" string (which ends with ">", breaking naive matches).
+        bare_email = _extract_email(sender) if field == "sender" else ""
+        domain = _extract_domain(sender) if field == "sender" else ""
+
         # Check match
         matched = False
         if match_type == "contains":
             matched = value in text
         elif match_type == "equals":
-            matched = text == value
+            matched = bare_email == value if field == "sender" else text == value
         elif match_type == "domain":
-            # Match email domain
-            matched = f"@{value}" in text or text.endswith(value)
+            if field == "sender":
+                # exact domain or a subdomain of it (mail.example.com matches example.com)
+                matched = domain == value or domain.endswith("." + value)
+            else:
+                matched = f"@{value}" in text or text.endswith(value)
 
         if matched:
             return {

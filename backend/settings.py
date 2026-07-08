@@ -8,6 +8,8 @@ toggled on/off from the settings page.
 import json
 from pathlib import Path
 
+import atomicio
+
 DATA_DIR = Path(__file__).parent.parent / "data"
 SETTINGS_FILE = DATA_DIR / "settings.json"
 
@@ -48,9 +50,7 @@ def load() -> dict:
 
 
 def save(settings: dict) -> None:
-    _ensure_data_dir()
-    with open(SETTINGS_FILE, "w", encoding="utf-8") as f:
-        json.dump(settings, f, indent=2, ensure_ascii=False)
+    atomicio.write_json(SETTINGS_FILE, settings)
 
 
 def get(key: str, default=None):

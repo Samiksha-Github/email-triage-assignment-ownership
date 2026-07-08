@@ -8,8 +8,16 @@ from config import DEMO_MODE
 import demo_data
 
 
+_service_cache = None  # ponytail: single-user app, one cached Gmail service is enough
+
+
 def _service():
-    return build("gmail", "v1", credentials=get_credentials())
+    # Building the discovery client parses a discovery doc every call — expensive.
+    # Cache it; the underlying credentials refresh themselves in place.
+    global _service_cache
+    if _service_cache is None:
+        _service_cache = build("gmail", "v1", credentials=get_credentials())
+    return _service_cache
 
 
 def list_labels() -> list[dict]:
@@ -59,6 +67,26 @@ def _header(headers: list[dict], name: str) -> str:
     return ""
 
 
+def _format_message(full: dict) -> dict:
+    """Shape a Gmail `messages.get(format=full)` payload into our card dict."""
+    headers = full.get("payload", {}).get("headers", [])
+    body_html, body_plain = _decode_body(full.get("payload", {}))
+    return {
+        "id": full["id"],
+        "thread_id": full["threadId"],
+        "subject": _header(headers, "Subject") or "(no subject)",
+        "sender": _header(headers, "From"),
+        "date": _header(headers, "Date"),
+        "snippet": full.get("snippet", ""),
+        "body_html": body_html,
+        "body": body_plain,
+        "label_ids": full.get("labelIds", []),
+        # Threading + reply routing (see create_draft / saveDraft).
+        "message_id_header": _header(headers, "Message-ID"),
+        "reply_to": _header(headers, "Reply-To"),
+    }
+
+
 def get_next_unread(skip_ids: Optional[set] = None) -> Optional[dict]:
     skip_ids = skip_ids or get_seen_ids()
     if DEMO_MODE:
@@ -81,22 +109,23 @@ def get_next_unread(skip_ids: Optional[set] = None) -> Optional[dict]:
                 full = svc.users().messages().get(
                     userId="me", id=msg["id"], format="full"
                 ).execute()
-                headers = full.get("payload", {}).get("headers", [])
-                body_html, body_plain = _decode_body(full.get("payload", {}))
-                return {
-                    "id": full["id"],
-                    "thread_id": full["threadId"],
-                    "subject": _header(headers, "Subject") or "(no subject)",
-                    "sender": _header(headers, "From"),
-                    "date": _header(headers, "Date"),
-                    "snippet": full.get("snippet", ""),
-                    "body_html": body_html,
-                    "body": body_plain,
-                    "label_ids": full.get("labelIds", []),
-                }
+                return _format_message(full)
         page_token = result.get("nextPageToken")
         if not page_token:
             return None
+
+
+def get_message(message_id: str) -> Optional[dict]:
+    """Fetch a single message by id (used when the in-memory cache misses)."""
+    if DEMO_MODE:
+        for msg in demo_data.INBOX:
+            if msg["id"] == message_id:
+                return dict(msg)
+        return None
+    full = _service().users().messages().get(
+        userId="me", id=message_id, format="full"
+    ).execute()
+    return _format_message(full)
 
 
 def archive_message(message_id: str) -> None:
@@ -110,6 +139,8 @@ def archive_message(message_id: str) -> None:
 
 
 def unarchive_message(message_id: str) -> None:
+    if DEMO_MODE:
+        return
     _service().users().messages().modify(
         userId="me",
         id=message_id,
@@ -128,6 +159,8 @@ def mark_read(message_id: str) -> None:
 
 
 def mark_unread(message_id: str) -> None:
+    if DEMO_MODE:
+        return
     _service().users().messages().modify(
         userId="me",
         id=message_id,
@@ -146,6 +179,8 @@ def apply_label(message_id: str, label_id: str) -> None:
 
 
 def remove_label(message_id: str, label_id: str) -> None:
+    if DEMO_MODE:
+        return
     _service().users().messages().modify(
         userId="me",
         id=message_id,
@@ -153,12 +188,17 @@ def remove_label(message_id: str, label_id: str) -> None:
     ).execute()
 
 
-def create_draft(thread_id: str, to: str, subject: str, body: str) -> dict:
+def create_draft(thread_id: str, to: str, subject: str, body: str,
+                 in_reply_to: str = "") -> dict:
     if DEMO_MODE:
         return {"draft_id": f"demo-draft-{thread_id}"}
     message = email_lib.message.EmailMessage()
     message["To"] = to
     message["Subject"] = subject
+    if in_reply_to:
+        # Makes recipients' clients thread the reply under the original.
+        message["In-Reply-To"] = in_reply_to
+        message["References"] = in_reply_to
     message.set_content(body)
     raw = base64.urlsafe_b64encode(message.as_bytes()).decode()
     draft = (

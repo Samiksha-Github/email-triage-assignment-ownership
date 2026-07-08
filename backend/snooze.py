@@ -9,6 +9,8 @@ import json
 from datetime import datetime, timedelta
 from pathlib import Path
 
+import atomicio
+
 DATA_DIR = Path(__file__).parent.parent / "data"
 SNOOZE_FILE = DATA_DIR / "snoozed.json"
 
@@ -25,9 +27,7 @@ def _load() -> list[dict]:
 
 
 def _save(entries: list[dict]):
-    _ensure_data_dir()
-    with open(SNOOZE_FILE, "w", encoding="utf-8") as f:
-        json.dump(entries, f, indent=2, ensure_ascii=False)
+    atomicio.write_json(SNOOZE_FILE, entries)
 
 
 def snooze_email(message_id: str, hours: int) -> dict:
@@ -80,6 +80,11 @@ def cancel_snooze(message_id: str) -> bool:
         _save(new_entries)
         return True
     return False
+
+
+def clear_all() -> None:
+    """Remove every snooze entry (used by demo reset)."""
+    SNOOZE_FILE.unlink(missing_ok=True)
 
 
 def list_snoozed() -> list[dict]:

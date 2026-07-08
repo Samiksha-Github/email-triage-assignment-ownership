@@ -17,3 +17,7 @@ def is_seen(message_id: str) -> bool:
 
 def get_seen_ids() -> set[str]:
     return frozenset(_marked_read_ids)
+
+
+def reset() -> None:
+    _marked_read_ids.clear()

@@ -1,10 +1,16 @@
+from functools import lru_cache
 import anthropic
 from config import ANTHROPIC_API_KEY, CLAUDE_DEFAULT_MODEL
 
 
+@lru_cache(maxsize=1)
+def _client() -> "anthropic.Anthropic":
+    return anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
+
+
 def chat(messages: list[dict], model: str = None) -> str:
     model = model or CLAUDE_DEFAULT_MODEL
-    client = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
+    client = _client()
     # Convert from openai-style {role, content} to Anthropic format
     anthropic_messages = [
         {"role": m["role"], "content": m["content"]}

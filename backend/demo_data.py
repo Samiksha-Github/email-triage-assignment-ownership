@@ -13,9 +13,12 @@ import re
 from datetime import datetime, timedelta
 from pathlib import Path
 
+import atomicio
+
 DATA_DIR = Path(__file__).parent.parent / "data"
 HISTORY_FILE = DATA_DIR / "email_history.jsonl"
 RULES_FILE = DATA_DIR / "rules.json"
+SEEDED_MARKER = DATA_DIR / ".demo_seeded"  # cheap flag, avoids scanning history each startup
 
 # Sentinel marking a history record as demo-seeded, so we can detect/reset it.
 SEED_TAG = "__demo_seed__"
@@ -341,15 +344,19 @@ def ensure_seeded() -> None:
         with open(RULES_FILE, "w", encoding="utf-8") as f:
             json.dump(SEED_RULES, f, indent=2, ensure_ascii=False)
 
-    already = False
+    if SEEDED_MARKER.exists():
+        return
+    # Migration: an install seeded before the marker existed already has seed
+    # records — adopt the marker instead of re-seeding (which would duplicate them).
     if HISTORY_FILE.exists():
         with open(HISTORY_FILE, "r", encoding="utf-8") as f:
-            already = any(SEED_TAG in line for line in f)
-    if already:
-        return
+            if any(SEED_TAG in line for line in f):
+                SEEDED_MARKER.touch()
+                return
     with open(HISTORY_FILE, "a", encoding="utf-8") as f:
         for rec in _seed_records():
             f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    SEEDED_MARKER.touch()
 
 
 def reset() -> None:
@@ -360,9 +367,13 @@ def reset() -> None:
             for line in f:
                 if line.strip() and SEED_TAG not in line:
                     kept.append(line.rstrip("\n"))
-        with open(HISTORY_FILE, "w", encoding="utf-8") as f:
-            if kept:
-                f.write("\n".join(kept) + "\n")
+        atomicio.write_text(HISTORY_FILE, "\n".join(kept) + "\n" if kept else "")
+    # Also clear snoozes and streak days so "reset" is a true first-run look.
+    import snooze
+    import streaks
+    snooze.clear_all()
+    streaks.clear_all()
+    SEEDED_MARKER.unlink(missing_ok=True)  # force a reseed
     ensure_seeded()
 
 
@@ -405,6 +416,10 @@ def demo_reply(messages: list[dict]) -> str:
             user_msg = m.get("content", "")
             break
 
+    # The AI-suggest path uses a different prompt and expects a JSON action.
+    if "--- Email to triage ---" in user_msg:
+        return _demo_suggest(user_msg)
+
     email = _parse_email(messages)
     text = f"{email['subject']} {email['body']}".lower()
 
@@ -415,6 +430,28 @@ def demo_reply(messages: list[dict]) -> str:
 
     # Otherwise: a crisp triage summary + recommendation.
     return _summary_for(email, text)
+
+
+def _demo_suggest(user_msg: str) -> str:
+    """Deterministic triage suggestion as JSON, mirroring _summary_for's heuristics."""
+    text = user_msg.lower()
+    if any(w in text for w in ("unsubscribe", "newsletter", "issue #")):
+        action, reason = "archive", "Newsletter — informational, no action needed"
+    elif any(w in text for w in ("receipt", "invoice", "charged", "$")):
+        action, reason = "label", "Payment receipt — file under Finance"
+    elif any(w in text for w in ("opportunity", "recruiting", "rocketship", "perfect fit")):
+        action, reason = "archive", "Cold recruiter pitch — low signal"
+    elif any(w in text for w in ("blocked", "blocking", "422", "can't", "broken", "down")):
+        action, reason = "reply", "Customer blocked — time-sensitive, reply today"
+    elif any(w in text for w in ("review", "pull request", "roadmap", "feedback")):
+        action, reason = "reply", "Teammate waiting on your review"
+    elif any(w in text for w in ("webinar", "invite", "rsvp", "event")):
+        action, reason = "snooze", "Event invite — decide later"
+    elif any(w in text for w in ("investment", "partner", "metrics", "vc")):
+        action, reason = "reply", "Investor follow-up — worth a fast turnaround"
+    else:
+        action, reason = "skip", "Unclear — leave the decision for later"
+    return json.dumps({"action": action, "reason": reason})
 
 
 def _summary_for(email: dict, text: str) -> str:

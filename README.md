@@ -112,6 +112,14 @@ python setup_auth.py
 
 This opens your browser for Gmail permissions and saves `token.json`.
 
+> **Security note:** `backend/client_secret.json` and `backend/token.json` are
+> secrets and are gitignored — never commit them. The token grants
+> **`gmail.modify`** (read, archive, label, mark read, create drafts) on your
+> account, so treat `token.json` like a password. Anyone with the file can act
+> on your inbox. To revoke, delete `token.json` and remove the app's access at
+> [myaccount.google.com/permissions](https://myaccount.google.com/permissions).
+> The local API has **no auth** and binds to localhost only — don't expose it.
+
 ### 5. Run
 
 ```bash

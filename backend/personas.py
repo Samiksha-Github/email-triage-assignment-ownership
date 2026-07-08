@@ -8,6 +8,8 @@ or create custom ones with their own system prompts.
 import json
 from pathlib import Path
 
+import atomicio
+
 DATA_DIR = Path(__file__).parent.parent / "data"
 PERSONAS_FILE = DATA_DIR / "personas.json"
 
@@ -98,9 +100,7 @@ def _load_custom() -> list[dict]:
 
 
 def _save_custom(personas: list[dict]):
-    _ensure_data_dir()
-    with open(PERSONAS_FILE, "w", encoding="utf-8") as f:
-        json.dump(personas, f, indent=2, ensure_ascii=False)
+    atomicio.write_json(PERSONAS_FILE, personas)
 
 
 def list_personas() -> list[dict]:

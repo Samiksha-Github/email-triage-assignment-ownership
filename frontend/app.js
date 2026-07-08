@@ -10,6 +10,7 @@ let currentView = "triage";
 let currentSuggestion = null;
 let undoStack = []; // last (max 2) reversible actions, newest last
 let prefetch = null; // { data, suggestion: Promise } warmed-up next email, 1 ahead
+let prefetchToken = 0; // bumped whenever the card changes; discards stale in-flight prefetches
 
 // ── Debug log ──────────────────────────────────────────────────────────────
 
@@ -47,11 +48,8 @@ async function init() {
   applyTheme(appSettings.theme || "dark");
   selectedModel = appSettings.default_model || "openai";
   highlightModel();
-  [labels] = await Promise.all([
-    fetchLabels(),
-    loadNextCard(),
-    loadStats(),
-  ]);
+  labels = await fetchLabels(); // must resolve before the first card so badges/labels render names, not raw IDs
+  await Promise.all([loadNextCard(), loadStats()]);
   updateNavHighlight();
 }
 
@@ -135,6 +133,7 @@ async function loadNextCard() {
   updateNavHighlight();
   setApp(`<div class="state-loading"><div class="spinner"></div></div>`);
   prefetch = null;
+  prefetchToken++; // invalidate any in-flight prefetch from the previous card
   try {
     const data = await fetchMessage(null);
     renderMessageData(data);
@@ -173,6 +172,7 @@ function renderMessageData(data, suggestionPromise = null) {
   currentSuggestion = null;
 
   if (data.done || !data.message) {
+    currentMessage = null; // else keydown shortcuts keep acting on the last email
     renderEmpty();
     return;
   }
@@ -188,13 +188,18 @@ function renderMessageData(data, suggestionPromise = null) {
 
 // Warm up the next email + its suggestion, 1 ahead only.
 async function prefetchNext(currentId) {
+  const token = ++prefetchToken;
   prefetch = null;
   try {
     const data = await fetchMessage(currentId);
-    const suggestion = data.message ? fetchSuggestionFor(data.message.id) : Promise.resolve(null);
+    if (token !== prefetchToken) return; // card moved on while we waited; drop this result
+    // .catch keeps a discarded suggestion (model switch / undo) from logging an unhandled rejection.
+    const suggestion = data.message
+      ? fetchSuggestionFor(data.message.id).catch(() => null)
+      : Promise.resolve(null);
     prefetch = { data, suggestion };
   } catch {
-    prefetch = null;
+    if (token === prefetchToken) prefetch = null;
   }
 }
 
@@ -224,16 +229,16 @@ function renderCard(msg, ruleMatch, senderSuggestion) {
   let banners = "";
   if (ruleMatch && featureEnabled("rules_engine")) {
     banners += `<div class="suggestion-banner rule-banner">
-      <span>Rule match: auto-<strong>${escHtml(ruleMatch.action)}</strong></span>
-      <button class="banner-btn" onclick="applyRuleAction('${escAttr(ruleMatch.action)}')">Apply</button>
-      <button class="banner-btn secondary" onclick="this.parentElement.remove()">Dismiss</button>
+      <span>Rule suggests: <strong>${escHtml(ruleMatch.action)}</strong></span>
+      <button class="banner-btn" data-act="rule-action" data-arg="${escAttr(ruleMatch.action)}">Apply</button>
+      <button class="banner-btn secondary" data-act="dismiss">Dismiss</button>
     </div>`;
   }
   if (senderSuggestion && featureEnabled("sender_reputation")) {
     banners += `<div class="suggestion-banner rep-banner">
       <span>You usually <strong>${escHtml(senderSuggestion.action)}</strong> emails from this sender (${senderSuggestion.total} past)</span>
-      <button class="banner-btn" onclick="applyRuleAction('${escAttr(senderSuggestion.action)}')">Apply</button>
-      <button class="banner-btn secondary" onclick="this.parentElement.remove()">Dismiss</button>
+      <button class="banner-btn" data-act="rule-action" data-arg="${escAttr(senderSuggestion.action)}">Apply</button>
+      <button class="banner-btn secondary" data-act="dismiss">Dismiss</button>
     </div>`;
   }
 
@@ -357,7 +362,7 @@ function renderUndoBar() {
     const label = ACTION_LABELS[verb] || verb;
     const subj = (u.msg?.subject || "(no subject)").slice(0, 34);
     const rank = i === 0 ? "Most recent" : "One before";
-    return `<button class="undo-btn" onclick="doUndo('${escAttr(u.id)}','${escAttr(u.action)}')" title="Undo ${escHtml(label)} of &quot;${escAttr(u.msg?.subject || "")}&quot;">
+    return `<button class="undo-btn" data-act="undo" data-id="${escAttr(u.id)}" data-arg="${escAttr(u.action)}" title="Undo ${escHtml(label)} of &quot;${escAttr(u.msg?.subject || "")}&quot;">
       <span class="undo-rank">↶ ${escHtml(rank)} · ${escHtml(label)}</span>
       <span class="undo-subj">${escHtml(subj)}</span>
     </button>`;
@@ -466,7 +471,7 @@ function openLabelModal() {
   const list = document.getElementById("label-list");
   list.innerHTML = labels
     .filter(l => !["INBOX","SENT","TRASH","SPAM"].includes(l.id))
-    .map(l => `<div class="label-item" role="option" tabindex="0" onclick="doLabel('${escAttr(l.id)}')" onkeydown="if(event.key==='Enter')doLabel('${escAttr(l.id)}')">${escHtml(l.name)}</div>`)
+    .map(l => `<div class="label-item" role="option" tabindex="0" data-act="label" data-arg="${escAttr(l.id)}">${escHtml(l.name)}</div>`)
     .join("");
   document.getElementById("label-modal").style.display = "flex";
 }
@@ -487,7 +492,7 @@ function openSnoozeMenu() {
   document.querySelector(".modal h3").textContent = "Snooze until";
   const list = document.getElementById("label-list");
   list.innerHTML = options
-    .map(o => `<div class="label-item" role="option" tabindex="0" onclick="doSnooze(${o.hours})" onkeydown="if(event.key==='Enter')doSnooze(${o.hours})">${escHtml(o.label)}</div>`)
+    .map(o => `<div class="label-item" role="option" tabindex="0" data-act="snooze" data-arg="${o.hours}">${escHtml(o.label)}</div>`)
     .join("");
   document.getElementById("label-modal").style.display = "flex";
 }
@@ -655,16 +660,22 @@ function renderChatMessages() {
 async function saveDraft() {
   const body = document.getElementById("draft-text").value.trim();
   if (!body) { toast("Draft is empty"); return; }
-  const subject = currentMessage.subject.startsWith("Re:")
+  const subject = /^re:/i.test(currentMessage.subject.trim())
     ? currentMessage.subject
     : `Re: ${currentMessage.subject}`;
-  const toMatch = currentMessage.sender.match(/<(.+?)>/);
-  const to = toMatch ? toMatch[1] : currentMessage.sender;
+  // Prefer Reply-To (common on newsletters/support) over the From address.
+  const replySrc = currentMessage.reply_to || currentMessage.sender;
+  const toMatch = replySrc.match(/<(.+?)>/);
+  const to = toMatch ? toMatch[1] : replySrc;
   try {
     const r = await fetch(`${API}/messages/${currentMessage.id}/draft`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ body, to, subject, thread_id: currentMessage.thread_id }),
+      body: JSON.stringify({
+        body, to, subject,
+        thread_id: currentMessage.thread_id,
+        in_reply_to: currentMessage.message_id_header || "",
+      }),
     });
     if (!r.ok) throw new Error(await r.text());
     toast("Draft saved to Gmail");
@@ -1085,6 +1096,31 @@ async function loadStats() {
 
 document.getElementById("label-modal").addEventListener("click", e => {
   if (e.target === e.currentTarget) closeModal();
+});
+
+// Event delegation for dynamically-rendered controls that carry data.
+// Using data-* + dataset (never interpolated JS strings) avoids the XSS/quoting
+// bugs of inline onclick handlers.
+function handleDataAction(el) {
+  const { act, arg, id } = el.dataset;
+  switch (act) {
+    case "rule-action": applyRuleAction(arg); break;
+    case "dismiss": el.closest(".suggestion-banner")?.remove(); break;
+    case "label": doLabel(arg); break;
+    case "snooze": doSnooze(parseInt(arg, 10)); break;
+    case "undo": doUndo(id, arg); break;
+  }
+}
+
+document.addEventListener("click", e => {
+  const el = e.target.closest("[data-act]");
+  if (el) handleDataAction(el);
+});
+
+document.addEventListener("keydown", e => {
+  if (e.key !== "Enter") return;
+  const el = e.target.closest?.("[data-act]");
+  if (el) { e.preventDefault(); handleDataAction(el); }
 });
 
 init();

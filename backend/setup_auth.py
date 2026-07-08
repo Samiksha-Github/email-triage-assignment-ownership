@@ -11,7 +11,7 @@ from googleapiclient.discovery import build
 
 def main():
     print("Starting Gmail OAuth flow...")
-    creds = get_credentials()
+    creds = get_credentials(interactive=True)
     service = build("gmail", "v1", credentials=creds)
     results = service.users().labels().list(userId="me").execute()
     labels = results.get("labels", [])
