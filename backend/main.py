@@ -28,6 +28,14 @@ app = FastAPI(title="Email Triage")
 log = logging.getLogger("email_triage")
 
 
+@app.exception_handler(auth.AuthRequired)
+def _auth_required_handler(request, exc):
+    # Any Gmail call with an expired/missing token lands here — return a clean
+    # 503 (not a raw 500 stack trace) so the UI can prompt a re-auth.
+    from fastapi.responses import JSONResponse
+    return JSONResponse(status_code=503, content={"detail": str(exc), "auth_required": True})
+
+
 def _http_error(e: Exception) -> HTTPException:
     """Map a raw exception to a short, human error (full trace stays in the log)."""
     log.exception("request failed")

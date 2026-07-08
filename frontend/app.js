@@ -258,6 +258,7 @@ async function fetchMessage(excludeId) {
     ? `${API}/messages/next?exclude=${encodeURIComponent(excludeId)}`
     : `${API}/messages/next`;
   const r = await fetch(url);
+  if (!r.ok) throw new Error(await errText(r)); // don't render a 500/503 as "inbox clear"
   return await r.json();
 }
 
