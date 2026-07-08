@@ -2,6 +2,18 @@
 
 A running log of what was proposed, decided, and built — and why. Newest first.
 
+## 2026-07-08 — Session summary (FABLE audit sweep)
+
+Worked through `FABLE.md` (external audit) top-to-bottom, marking each item `done` in place, committing + pushing at every review break. **Status at session end:**
+- **§1 Bugs: 16/16 done.** · **§3 UI/UX: 14/14 done.**
+- **§2 Architecture:** 2.1, 2.2, 2.4, 2.5, 2.9, 2.10, 2.11, 2.12 done; 2.13 partial. Deferred by decision: 2.3 (SQLite), 2.6 (async), 2.7 (pin deps).
+- **§4 Efficiency:** 4.4, 4.6, 4.7, 4.8 done (+2.5). Deferred: 4.1/4.2 (live-Gmail perf, low value at demo scale), 4.3 (=SQLite).
+- **§5 Features:** not started — it's a net-new wishlist, not defects.
+- **Screenshots added** to `docs/screenshots/`: triage-queue-and-suggest, snoozed-chip, analytics-hourly, persona-edit (each with a 3-sentence `.txt`).
+- **New routines this session:** commit+push at every break; screenshot+blurb for demo-worthy visible changes.
+- **Next time:** pick a §5 feature (recommended: unsubscribe helper, learn-a-rule) or the SQLite migration; finish 2.13 cleanup.
+- **Env note:** the `.venv` is empty — deps live in system `python3`; app runs fine, `run.sh` degrades gracefully.
+
 ## 2026-07-08 (§3 done) — persona edit/delete + cheap §4 wins
 
 Screenshot in `docs/screenshots/persona-edit.png`. **§3 is now fully complete.**
