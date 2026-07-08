@@ -681,10 +681,12 @@ function useSmartReply(btn) {
 function renderDiscussPanel() {
   const container = document.getElementById("discuss-container");
   if (!container) return;
+  const activePersona = (appSettings.persona_list || []).find(p => p.id === (appSettings.ai_persona || "default"));
+  const personaName = activePersona ? activePersona.name : "Default";
   container.innerHTML = `
     <div class="discuss-panel">
       <div class="discuss-header">
-        <h3>Discuss &amp; Draft</h3>
+        <h3>Discuss &amp; Draft <span class="active-persona" title="Active AI persona — change in Settings">${escHtml(personaName)}</span></h3>
         <div class="model-toggle">
           <button data-model="ollama" class="${selectedModel === "ollama" ? "active" : ""}" onclick="setModel('ollama')">Ollama</button>
           <button data-model="openai" class="${selectedModel === "openai" ? "active" : ""}" onclick="setModel('openai')">OpenAI</button>
@@ -963,6 +965,18 @@ async function renderSettings() {
     `<option value="${escAttr(p.id)}" ${p.id === currentPersona ? "selected" : ""}>${escHtml(p.name)} — ${escHtml(p.description)}</option>`
   ).join("");
 
+  const customPersonas = personaList.filter(p => !p.builtin);
+  const customPersonasHtml = customPersonas.length
+    ? customPersonas.map(p => `
+      <div class="rule-row">
+        <div class="rule-desc"><strong>${escHtml(p.name)}</strong>${p.description ? ` — ${escHtml(p.description)}` : ""}</div>
+        <div class="rule-actions">
+          <button class="small-btn" onclick="showEditPersona('${escAttr(p.id)}')">Edit</button>
+          <button class="small-btn danger" onclick="deletePersona('${escAttr(p.id)}')">Delete</button>
+        </div>
+      </div>`).join("")
+    : "";
+
   const rulesHtml = rules.length > 0
     ? rules.map(r => `
       <div class="rule-row">
@@ -1014,6 +1028,7 @@ async function renderSettings() {
             ${personaOptions}
           </select>
         </label>
+        ${customPersonasHtml ? `<div class="persona-list">${customPersonasHtml}</div>` : ""}
         <div class="subsection-actions">
           <button class="small-btn" onclick="showCreatePersona()">Create custom persona</button>
         </div>
@@ -1067,19 +1082,36 @@ function applyTheme(theme) {
 
 // ── Persona form ──────────────────────────────────────────────────────────
 
-function showCreatePersona() {
+let _editingPersonaId = null;
+
+function renderPersonaForm(persona = null) {
+  _editingPersonaId = persona ? persona.id : null;
   const area = document.getElementById("persona-form-area");
   if (!area) return;
   area.innerHTML = `
     <div class="inline-form">
-      <input type="text" id="persona-name" placeholder="Persona name" />
-      <input type="text" id="persona-desc" placeholder="Short description" />
-      <textarea id="persona-prompt" placeholder="System prompt..." rows="4"></textarea>
+      <input type="text" id="persona-name" placeholder="Persona name" value="${escAttr(persona?.name || "")}" />
+      <input type="text" id="persona-desc" placeholder="Short description" value="${escAttr(persona?.description || "")}" />
+      <textarea id="persona-prompt" placeholder="System prompt..." rows="4">${escHtml(persona?.system_prompt || "")}</textarea>
       <div class="form-actions">
-        <button class="small-btn" onclick="submitPersona()">Create</button>
+        <button class="small-btn" onclick="submitPersona()">${persona ? "Save" : "Create"}</button>
         <button class="small-btn secondary" onclick="this.closest('.inline-form').remove()">Cancel</button>
       </div>
     </div>`;
+  document.getElementById("persona-name").focus();
+}
+
+function showCreatePersona() {
+  renderPersonaForm(null);
+}
+
+async function showEditPersona(id) {
+  try {
+    const p = await (await fetch(`${API}/personas/${encodeURIComponent(id)}`)).json();
+    renderPersonaForm(p);
+  } catch (e) {
+    toast(`Failed to load persona: ${e.message}`);
+  }
 }
 
 async function submitPersona() {
@@ -1087,13 +1119,28 @@ async function submitPersona() {
   const desc = document.getElementById("persona-desc").value.trim();
   const prompt = document.getElementById("persona-prompt").value.trim();
   if (!name || !prompt) { toast("Name and prompt required"); return; }
+  const editing = _editingPersonaId;
   try {
-    await fetch(`${API}/personas`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name, description: desc, system_prompt: prompt }),
-    });
-    toast("Persona created");
+    const r = await fetch(
+      editing ? `${API}/personas/${encodeURIComponent(editing)}` : `${API}/personas`,
+      {
+        method: editing ? "PUT" : "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name, description: desc, system_prompt: prompt }),
+      });
+    if (!r.ok) throw new Error(await errText(r));
+    toast(editing ? "Persona saved" : "Persona created");
+    renderSettings();
+  } catch (e) {
+    toast(`Failed: ${e.message}`);
+  }
+}
+
+async function deletePersona(id) {
+  try {
+    const r = await fetch(`${API}/personas/${encodeURIComponent(id)}`, { method: "DELETE" });
+    if (!r.ok) throw new Error(await errText(r));
+    toast("Persona deleted");
     renderSettings();
   } catch (e) {
     toast(`Failed: ${e.message}`);

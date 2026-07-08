@@ -31,20 +31,32 @@ def _ensure_data_dir():
     DATA_DIR.mkdir(exist_ok=True)
 
 
+_cache: dict | None = None
+_cache_mtime: float | None = None
+
+
 def load() -> dict:
-    if not SETTINGS_FILE.exists():
+    # is_feature_enabled() hits this several times per request; cache by file
+    # mtime so we don't re-read + re-parse the JSON each call. save() bumps the
+    # mtime, which invalidates the cache automatically.
+    global _cache, _cache_mtime
+    try:
+        mtime = SETTINGS_FILE.stat().st_mtime
+    except FileNotFoundError:
         return {**DEFAULTS}
+    if _cache is not None and mtime == _cache_mtime:
+        return {**_cache}
     try:
         with open(SETTINGS_FILE, "r", encoding="utf-8") as f:
             saved = json.load(f)
-        # Merge with defaults so new keys are always present
         merged = {**DEFAULTS}
         for key, val in saved.items():
             if key == "features" and isinstance(val, dict):
                 merged["features"] = {**DEFAULTS["features"], **val}
             else:
                 merged[key] = val
-        return merged
+        _cache, _cache_mtime = merged, mtime
+        return {**merged}
     except (json.JSONDecodeError, IOError):
         return {**DEFAULTS}
 

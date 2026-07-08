@@ -1127,6 +1127,20 @@ header h1 {
 
 .muted { font-size: 0.8125rem; color: var(--text-secondary); padding: 8px 0; }
 
+.persona-list { display: flex; flex-direction: column; gap: 6px; margin: 8px 0; }
+
+.active-persona {
+  font-size: 0.6875rem;
+  font-weight: 600;
+  color: var(--accent);
+  background: var(--accent-subtle);
+  border: 1px solid var(--accent);
+  border-radius: 999px;
+  padding: 1px 8px;
+  margin-left: 8px;
+  vertical-align: middle;
+}
+
 /* ── Responsive ─────────────────────────────────────────────────── */
 
 @media (max-width: 520px) {

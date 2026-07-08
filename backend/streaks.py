@@ -37,19 +37,25 @@ def record_activity() -> dict:
     data = _load()
     today = datetime.now().strftime("%Y-%m-%d")
 
+    changed = False
     if today not in data["days"]:
         data["days"].append(today)
         # Keep only last 365 days
         cutoff = (datetime.now() - timedelta(days=365)).strftime("%Y-%m-%d")
         data["days"] = [d for d in data["days"] if d >= cutoff]
         data["days"].sort()
+        changed = True
 
     # Compute current streak
     current = _compute_current_streak(data["days"])
     if current > data.get("best_streak", 0):
         data["best_streak"] = current
+        changed = True
 
-    _save(data)
+    # Every triage action calls this; skip the disk write when today is already
+    # recorded and the best streak hasn't moved.
+    if changed:
+        _save(data)
     return get_streak_info()
 
 

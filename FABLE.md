@@ -129,7 +129,7 @@ Every endpoint does `HTTPException(500, detail=str(e))` and the frontend toasts 
 ### done — 2.12 Duplicated system prompt
 `ai_router.DEFAULT_SYSTEM_PROMPT` is a byte-for-byte copy of `personas.BUILTIN_PERSONAS["default"]["system_prompt"]`. They will drift. Have the router pull the default persona from `personas`.
 
-### 2.13 Dead endpoints / dead data
+### partial (persona PUT/DELETE + /snooze/list now used; /snooze/due removed; hourly_distribution now rendered — /reputation* and /history/recent|search still unused) — 2.13 Dead endpoints / dead data
 `/snooze/list`, `/snooze/due`, `/reputation`, `/reputation/{sender}`, `/history/recent`, `/history/search`, persona `PUT`/`DELETE` are never called by the frontend; `analytics.hourly_distribution` is computed but never rendered. Either surface them in the UI (several are good features, see §3/§5) or delete them.
 
 ---
@@ -179,7 +179,7 @@ There are great shortcuts but no help overlay. Add a `?` overlay listing them.
 - `hourly_distribution` is computed but not shown — a "when you triage" heatmap row is a nice, free win.
 - Sparkline bars have `title` tooltips only; consider labels on the first/last date.
 
-### 3.14 Personas: create-only
+### done — 3.14 Personas: create-only
 Custom personas can be created from Settings but never edited or deleted from the UI (the endpoints exist). Add edit/delete affordances, and show which persona is active in the discuss panel header.
 
 ---
@@ -189,9 +189,9 @@ Custom personas can be created from Settings but never edited or deleted from th
 1. **Gmail message queue instead of re-listing** (`gmail_client.get_next_unread`): every advance re-runs `messages.list` from page 1 and skips seen ids client-side. Fetch a page of ids once, keep an in-memory queue, pop from it, refresh when empty. Cuts Gmail API calls per triage from 2 to ~1.02 and removes the O(seen) scan.
 2. **Batch header-only fetches:** `format="full"` downloads entire MIME trees including attachments' structure; `format="metadata"` + lazy body fetch (or Gmail batch requests) would speed prefetch noticeably.
 3. **History store indexing / SQLite** (see §2.3) — the single biggest scalability fix.
-4. **Cache `settings.load()`** per request (or mtime-based): `is_feature_enabled` reads and parses the JSON file up to 4× within one `/messages/next`.
+4. **done** — **Cache `settings.load()`** per request (or mtime-based): `is_feature_enabled` reads and parses the JSON file up to 4× within one `/messages/next`.
 5. **Reuse SDK/service clients** (see §2.5).
-6. **`streaks.record_activity` writes the file on every action** even when today is already recorded — early-return before the save when nothing changed.
+6. **done** — **`streaks.record_activity` writes the file on every action** even when today is already recorded — early-return before the save when nothing changed.
 7. **done (streak folded; chat rebuild left as-is)** — **Frontend:** `renderChatMessages` rebuilds all chat HTML per message (fine for short chats, but trivially incremental); `loadStats` fires a second `/analytics` request solely for the streak number — fold streak into `/history/stats`.
 8. **done** — **`demo_data.ensure_seeded` scans the whole history file at every startup** for the seed tag — write a small `data/.demo_seeded` marker instead.
 

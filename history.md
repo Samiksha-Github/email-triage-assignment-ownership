@@ -2,6 +2,13 @@
 
 A running log of what was proposed, decided, and built — and why. Newest first.
 
+## 2026-07-08 (§3 done) — persona edit/delete + cheap §4 wins
+
+Screenshot in `docs/screenshots/persona-edit.png`. **§3 is now fully complete.**
+- **3.14 Personas editable/deletable.** Settings lists custom personas with Edit/Delete (wired to the previously-unused `PUT`/`DELETE /personas`); the Discuss panel header shows the active persona as a badge. Partially retires §2.13 dead endpoints.
+- **4.4 Settings cache.** `settings.load()` caches by file mtime — `is_feature_enabled()` no longer re-reads/parses the JSON several times per `/messages/next`. `save()` bumps mtime → cache auto-invalidates.
+- **4.6 Streaks early-return.** `record_activity()` skips the disk write when today is already recorded and the best streak hasn't changed.
+
 ## 2026-07-08 (§3 batch 3) — accessibility, error states, analytics
 
 Screenshot in `docs/screenshots/analytics-hourly.png`.
