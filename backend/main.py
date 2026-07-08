@@ -93,12 +93,13 @@ def next_message(exclude: Optional[str] = None):
     # `exclude` lets the client peek 1 email ahead (prefetch) without marking
     # the currently-shown email as seen.
     snooze.get_due_snoozes()  # sweep expired snoozes so they drop out of the hidden set
-    skip_ids = session_state.get_seen_ids() | snooze.get_snoozed_ids()
-    if exclude:
-        skip_ids = skip_ids | {exclude}
+    base_skip = session_state.get_seen_ids() | snooze.get_snoozed_ids()
+    remaining = gmail_client.unread_remaining(base_skip)  # ignore `exclude` so the count is stable
+    skip_ids = base_skip | {exclude} if exclude else base_skip
     msg = gmail_client.get_next_unread(skip_ids=skip_ids)
     if msg is None:
-        return {"done": True, "message": None, "rule_match": None, "sender_suggestion": None}
+        return {"done": True, "message": None, "rule_match": None,
+                "sender_suggestion": None, "remaining": remaining}
     _cache_email(msg)
 
     # Check rules engine
@@ -122,6 +123,7 @@ def next_message(exclude: Optional[str] = None):
         "message": msg,
         "rule_match": rule_match,
         "sender_suggestion": sender_suggestion,
+        "remaining": remaining,
     }
 
 
@@ -226,6 +228,27 @@ def _save_action(message_id: str, action: str, draft_body: str = None):
 @app.get("/labels")
 def get_labels():
     return gmail_client.list_labels()
+
+
+@app.get("/health/ai")
+def ai_health():
+    """Which AI backends are actually usable, so the UI can grey out the rest."""
+    if DEMO_MODE:
+        return {"ollama": True, "openai": True, "claude": True, "demo": True}
+    import config
+    ollama_ok = False
+    try:
+        import httpx
+        httpx.get(config.OLLAMA_HOST, timeout=0.5)
+        ollama_ok = True
+    except Exception:
+        ollama_ok = False
+    return {
+        "ollama": ollama_ok,
+        "openai": bool(config.OPENAI_API_KEY),
+        "claude": bool(config.ANTHROPIC_API_KEY),
+        "demo": False,
+    }
 
 
 # ── Discuss & Draft ───────────────────────────────────────────────────────────

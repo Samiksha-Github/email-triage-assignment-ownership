@@ -11,6 +11,7 @@ let currentSuggestion = null;
 let undoStack = []; // last (max 2) reversible actions, newest last
 let prefetch = null; // { data, suggestion: Promise } warmed-up next email, 1 ahead
 let prefetchToken = 0; // bumped whenever the card changes; discards stale in-flight prefetches
+let aiHealth = null; // { ollama, openai, claude } — which backends are configured/usable
 
 // ── Debug log ──────────────────────────────────────────────────────────────
 
@@ -48,6 +49,8 @@ async function init() {
   applyTheme(appSettings.theme || "dark");
   selectedModel = appSettings.default_model || "openai";
   highlightModel();
+  await fetchAiHealth();
+  updateModelAvailability();
   labels = await fetchLabels(); // must resolve before the first card so badges/labels render names, not raw IDs
   await Promise.all([loadNextCard(), loadStats()]);
   updateNavHighlight();
@@ -84,6 +87,39 @@ async function saveSettings(updates) {
 
 function featureEnabled(name) {
   return appSettings?.features?.[name] !== false;
+}
+
+async function fetchAiHealth() {
+  try {
+    const r = await fetch(`${API}/health/ai`);
+    aiHealth = await r.json();
+  } catch { aiHealth = null; }
+}
+
+// Grey out model buttons whose backend isn't configured; switch off an
+// unavailable selection so the user never picks a model that just errors.
+function updateModelAvailability() {
+  if (!aiHealth) return;
+  document.querySelectorAll("[data-model]").forEach(b => {
+    const ok = aiHealth[b.dataset.model] !== false;
+    b.disabled = !ok;
+    b.title = ok ? "" : "Not configured — add the API key / host to use this model";
+  });
+  if (aiHealth[selectedModel] === false) {
+    const alt = ["openai", "ollama", "claude"].find(m => aiHealth[m]);
+    if (alt) { selectedModel = alt; highlightModel(); }
+  }
+}
+
+function updateQueueCount(n) {
+  const el = document.getElementById("queue-count");
+  if (!el) return;
+  el.textContent = (n != null && n > 0) ? `${n} left` : "";
+}
+
+function toggleHelp() {
+  const el = document.getElementById("help-overlay");
+  el.style.display = el.style.display === "none" ? "flex" : "none";
 }
 
 // ── Demo mode ───────────────────────────────────────────────────────────────
@@ -170,6 +206,7 @@ function renderMessageData(data, suggestionPromise = null) {
   discussOpen = false;
   chatHistory = [];
   currentSuggestion = null;
+  updateQueueCount(data.remaining);
 
   if (data.done || !data.message) {
     currentMessage = null; // else keydown shortcuts keep acting on the last email
@@ -326,7 +363,7 @@ function renderSuggestion(s) {
       Suggested: <strong>${escHtml(label)}</strong>
       ${s.reason ? `<span class="ai-reason">— ${escHtml(s.reason)}</span>` : ""}
     </div>
-    <button class="ai-apply" onclick="applySuggestion()">Apply <span class="kbd">Space</span></button>
+    <button class="ai-apply" onclick="applySuggestion()">Apply <span class="kbd">Enter</span></button>
   `;
 }
 
@@ -397,20 +434,33 @@ document.addEventListener("keydown", (e) => {
   const tag = document.activeElement?.tagName;
   if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
   if (e.ctrlKey || e.metaKey || e.altKey) return;
+
+  // Help overlay is available from any view.
+  if (e.key === "?") { e.preventDefault(); toggleHelp(); return; }
+
+  const modalOpen = document.getElementById("label-modal").style.display !== "none";
+  const helpOpen = document.getElementById("help-overlay").style.display !== "none";
+  if (e.key === "Escape") {
+    if (helpOpen) toggleHelp();
+    else if (modalOpen) closeModal();
+    else if (discussOpen) closeDiscuss();
+    return;
+  }
+  // While a modal/overlay is open, don't fire triage shortcuts (label/snooze
+  // items handle their own Enter via event delegation).
+  if (modalOpen || helpOpen) return;
   if (currentView !== "triage" || !currentMessage) return;
 
   switch (e.key.toLowerCase()) {
-    case " ": e.preventDefault(); applySuggestion(); break;
+    // Enter (not Space) applies the AI suggestion — Space is left for scrolling
+    // long emails, so it can't accidentally archive.
+    case "enter": e.preventDefault(); applySuggestion(); break;
     case "a": e.preventDefault(); doArchive(); break;
     case "r": e.preventDefault(); doMarkRead(); break;
     case "l": e.preventDefault(); openLabelModal(); break;
     case "z": e.preventDefault(); openSnoozeMenu(); break;
     case "s": e.preventDefault(); doSkip(); break;
     case "d": e.preventDefault(); openDiscuss(); break;
-    case "escape":
-      if (document.getElementById("label-modal").style.display !== "none") closeModal();
-      else if (discussOpen) closeDiscuss();
-      break;
   }
 });
 
@@ -568,6 +618,7 @@ function renderDiscussPanel() {
       </div>
     </div>
   `;
+  updateModelAvailability(); // the toggle buttons were just re-created
   renderChatMessages();
 }
 
@@ -1096,6 +1147,10 @@ async function loadStats() {
 
 document.getElementById("label-modal").addEventListener("click", e => {
   if (e.target === e.currentTarget) closeModal();
+});
+
+document.getElementById("help-overlay").addEventListener("click", e => {
+  if (e.target === e.currentTarget) toggleHelp();
 });
 
 // Event delegation for dynamically-rendered controls that carry data.

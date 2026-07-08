@@ -2,6 +2,14 @@
 
 A running log of what was proposed, decided, and built — and why. Newest first.
 
+## 2026-07-08 (later) — §3 UI/UX batch 1
+
+Cohesive keyboard + header pass (all demo-worthy; screenshot in `docs/screenshots/triage-queue-and-suggest.png`):
+- **3.1** AI suggestion now applies on **Enter**, not Space — Space was insta-archiving when users tried to scroll a long email. Also added a modal-open guard so triage shortcuts don't fire under the label/snooze/help overlays.
+- **3.2** Header shows a live **"N left"** queue-count chip; `/messages/next` returns `remaining` (exact in demo, `resultSizeEstimate` in live).
+- **3.10** New **`/health/ai`** endpoint reports which backends are configured; the model toggle greys out unavailable ones and auto-switches off an unconfigured selection. (Selector still appears in header + discuss — dedup deferred.)
+- **3.12** **`?`** opens a keyboard-shortcut help overlay (Esc / backdrop to close).
+
 ## 2026-07-08
 
 ### FABLE.md audit — fixing findings in order of importance

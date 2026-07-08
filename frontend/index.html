@@ -16,6 +16,7 @@
       <button data-model="openai" onclick="setModel('openai')">OpenAI</button>
       <button data-model="claude" onclick="setModel('claude')">Claude</button>
     </div>
+    <span id="queue-count" class="queue-count" title="Unread remaining"></span>
     <span id="status-text"></span>
     <nav class="header-nav">
       <button class="header-btn" onclick="showView('triage')" id="nav-triage" aria-label="Triage view">Triage</button>
@@ -56,6 +57,24 @@
       <h3>Apply label</h3>
       <div id="label-list" class="label-list" role="listbox"></div>
       <button class="modal-close" onclick="closeModal()">Cancel</button>
+    </div>
+  </div>
+
+  <div id="help-overlay" class="modal-backdrop" style="display:none" role="dialog" aria-label="Keyboard shortcuts">
+    <div class="modal help-modal">
+      <h3>Keyboard shortcuts</h3>
+      <ul class="help-list">
+        <li><kbd>A</kbd> Archive</li>
+        <li><kbd>R</kbd> Mark read</li>
+        <li><kbd>L</kbd> Label</li>
+        <li><kbd>Z</kbd> Snooze</li>
+        <li><kbd>S</kbd> Skip</li>
+        <li><kbd>D</kbd> Discuss &amp; draft</li>
+        <li><kbd>Enter</kbd> Apply AI suggestion</li>
+        <li><kbd>Esc</kbd> Close modal / discuss</li>
+        <li><kbd>?</kbd> This help</li>
+      </ul>
+      <button class="modal-close" onclick="toggleHelp()">Close</button>
     </div>
   </div>
 

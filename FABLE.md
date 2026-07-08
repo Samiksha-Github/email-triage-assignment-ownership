@@ -136,10 +136,10 @@ Every endpoint does `HTTPException(500, detail=str(e))` and the frontend toasts 
 
 ## 3. UI / UX improvements
 
-### 3.1 Spacebar is a dangerous default
+### done — 3.1 Spacebar is a dangerous default
 `Space` applies the AI suggestion. Users instinctively press space to scroll a long email; because focus is on `body`, it insta-archives (or whatever the AI suggested) with no confirmation. **Fix:** require a modifier or a different key (e.g., `Enter`), or only enable Space-to-apply once the suggestion banner is focused/visible and the email isn't scrollable.
 
-### 3.2 No queue context — "how many left?"
+### done (count; "next up" peek deferred) — 3.2 No queue context — "how many left?"
 The one-card-at-a-time flow gives no sense of progress. Show "12 unread remaining" in the header (Gmail's `resultSizeEstimate` gives this almost free) and a small "next up" peek — the prefetch data is already there.
 
 ### 3.3 Links inside emails don't work
@@ -165,13 +165,13 @@ The banner says "auto-" but nothing is automatic — the user must click Apply. 
 - Suggestion failures are invisible (banner just disappears) — a subtle "AI unavailable" hint would explain why.
 - The raw error toasts (§2.11) read like stack traces.
 
-### 3.10 Model selector duplication + no key validation
+### done (health check + grey-out; selector still in 2 places) — 3.10 Model selector duplication + no key validation
 The Ollama/OpenAI/Claude toggle appears in both the header and the discuss panel; neither indicates whether the corresponding key/host is actually configured — picking Claude with no `ANTHROPIC_API_KEY` just errors at use time. Grey out unconfigured backends (a `/health/ai` endpoint reporting which backends are usable is ~20 lines).
 
 ### 3.11 Debug button is a first-class header item
 "Debug" sits next to Triage/Analytics/Settings in the top nav. Hide behind a keyboard shortcut (`Ctrl+D`) or only show when `?debug=1`.
 
-### 3.12 Keyboard discoverability
+### done — 3.12 Keyboard discoverability
 There are great shortcuts but no help overlay. Add a `?` overlay listing them.
 
 ### 3.13 Analytics gaps

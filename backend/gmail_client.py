@@ -115,6 +115,18 @@ def get_next_unread(skip_ids: Optional[set] = None) -> Optional[dict]:
             return None
 
 
+def unread_remaining(skip_ids: Optional[set] = None) -> int:
+    """How many unread primary emails are left (minus this session's handled ones)."""
+    skip_ids = skip_ids or set()
+    if DEMO_MODE:
+        return sum(1 for m in demo_data.INBOX if m["id"] not in skip_ids)
+    # resultSizeEstimate is a cheap approximate count from Gmail.
+    result = _service().users().messages().list(
+        userId="me", q="is:unread category:primary", maxResults=1
+    ).execute()
+    return max(result.get("resultSizeEstimate", 0) - len(skip_ids), 0)
+
+
 def get_message(message_id: str) -> Optional[dict]:
     """Fetch a single message by id (used when the in-memory cache misses)."""
     if DEMO_MODE:
