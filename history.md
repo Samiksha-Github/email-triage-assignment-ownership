@@ -10,6 +10,8 @@ A running log of what was proposed, decided, and built — and why. Newest first
 - **In-app re-auth:** `POST /auth/reconnect` runs the Google OAuth flow in a background thread (opens the browser locally), writes a fresh `token.json`, and resets the cached Gmail service; `GET /auth/status` reports `{authorized, in_progress, error}`. The UI shows a **"Reconnect Gmail"** button on auth-expiry and polls until authorized, then resumes automatically.
 - **Decision:** deliberately do NOT auto-fall-back to demo mode on expiry — that would show fake sample emails as if real. Show a clear reconnect prompt instead.
 - Fixed the CLI hint to `python3 backend/setup_auth.py`; documented the 7-day expiry + "In production" fix in the README.
+- **Follow-up bug:** after reconnecting, the card crashed with `labels.find is not a function` — `fetchLabels()` had stored the 503 error object (not an array) during the expired window. Hardened `fetchLabels`/`fetchSnoozed` to always return arrays, and `pollAuth` now re-fetches labels after a successful reconnect. Verified live: `/labels` returns 15, `/messages/next` 200.
+- **Decision (user):** keep the 7-day re-auth (Testing status) — it's stable/sustainable via the Reconnect button; publishing to "In production" is optional.
 
 ## 2026-07-08 — Session summary (FABLE audit sweep)
 
