@@ -17,12 +17,13 @@
       <button data-model="claude" onclick="setModel('claude')">Claude</button>
     </div>
     <span id="queue-count" class="queue-count" title="Unread remaining"></span>
+    <button id="snoozed-chip" class="snoozed-chip" style="display:none" onclick="openSnoozedView()" aria-label="Snoozed emails"></button>
     <span id="status-text"></span>
     <nav class="header-nav">
       <button class="header-btn" onclick="showView('triage')" id="nav-triage" aria-label="Triage view">Triage</button>
       <button class="header-btn" onclick="showView('analytics')" id="nav-analytics" aria-label="Analytics">Analytics</button>
       <button class="header-btn" onclick="showView('settings')" id="nav-settings" aria-label="Settings">Settings</button>
-      <button class="header-btn" onclick="toggleDebug()" aria-label="Toggle debug panel">Debug</button>
+      <button class="header-btn" id="nav-debug" onclick="toggleDebug()" aria-label="Toggle debug panel" style="display:none">Debug</button>
     </nav>
   </header>
 
@@ -70,6 +71,7 @@
         <li><kbd>Z</kbd> Snooze</li>
         <li><kbd>S</kbd> Skip</li>
         <li><kbd>D</kbd> Discuss &amp; draft</li>
+        <li><kbd>U</kbd> Undo last action</li>
         <li><kbd>Enter</kbd> Apply AI suggestion</li>
         <li><kbd>Esc</kbd> Close modal / discuss</li>
         <li><kbd>?</kbd> This help</li>

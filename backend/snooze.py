@@ -30,13 +30,19 @@ def _save(entries: list[dict]):
     atomicio.write_json(SNOOZE_FILE, entries)
 
 
-def snooze_email(message_id: str, hours: int) -> dict:
+def snooze_email(message_id: str, hours: int, subject: str = "", sender: str = "") -> dict:
     """Snooze an email for a given number of hours."""
     entries = _load()
     wake_at = (datetime.now() + timedelta(hours=hours)).isoformat()
     # Remove existing snooze for this message if any
     entries = [e for e in entries if e["message_id"] != message_id]
-    entry = {"message_id": message_id, "wake_at": wake_at, "snoozed_at": datetime.now().isoformat()}
+    entry = {
+        "message_id": message_id,
+        "wake_at": wake_at,
+        "snoozed_at": datetime.now().isoformat(),
+        "subject": subject,  # kept so the snoozed-view list is readable
+        "sender": sender,
+    }
     entries.append(entry)
     _save(entries)
     return entry

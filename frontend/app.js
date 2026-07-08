@@ -51,8 +51,12 @@ async function init() {
   highlightModel();
   await fetchAiHealth();
   updateModelAvailability();
+  if (new URLSearchParams(location.search).get("debug") === "1") {
+    const dbg = document.getElementById("nav-debug");
+    if (dbg) dbg.style.display = "";
+  }
   labels = await fetchLabels(); // must resolve before the first card so badges/labels render names, not raw IDs
-  await Promise.all([loadNextCard(), loadStats()]);
+  await Promise.all([loadNextCard(), loadStats(), loadSnoozedCount()]);
   updateNavHighlight();
 }
 
@@ -120,6 +124,65 @@ function updateQueueCount(n) {
 function toggleHelp() {
   const el = document.getElementById("help-overlay");
   el.style.display = el.style.display === "none" ? "flex" : "none";
+}
+
+// ── Snoozed emails ──────────────────────────────────────────────────────────
+
+async function fetchSnoozed() {
+  try {
+    const r = await fetch(`${API}/snooze/list`);
+    return await r.json();
+  } catch { return []; }
+}
+
+async function loadSnoozedCount() {
+  const chip = document.getElementById("snoozed-chip");
+  if (!chip) return;
+  const list = await fetchSnoozed();
+  if (list.length) {
+    chip.textContent = `Snoozed (${list.length})`;
+    chip.style.display = "";
+  } else {
+    chip.style.display = "none";
+  }
+}
+
+function fmtWake(iso) {
+  const d = new Date(iso);
+  if (isNaN(d)) return "";
+  return d.toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+}
+
+async function openSnoozedView() {
+  const list = await fetchSnoozed();
+  document.querySelector(".modal h3").textContent = "Snoozed emails";
+  const el = document.getElementById("label-list");
+  if (!list.length) {
+    el.innerHTML = `<div class="muted" style="padding:8px 12px">Nothing snoozed.</div>`;
+  } else {
+    el.innerHTML = list
+      .sort((a, b) => a.wake_at.localeCompare(b.wake_at))
+      .map(s => `<div class="snoozed-row">
+        <div class="snoozed-info">
+          <div class="snoozed-subj">${escHtml(s.subject || "(no subject)")}</div>
+          <div class="snoozed-when">wakes ${escHtml(fmtWake(s.wake_at))}</div>
+        </div>
+        <button class="small-btn" data-act="wake" data-id="${escAttr(s.message_id)}">Wake now</button>
+      </div>`)
+      .join("");
+  }
+  document.getElementById("label-modal").style.display = "flex";
+}
+
+async function doWakeNow(id) {
+  try {
+    await fetch(`${API}/snooze/${id}/wake`, { method: "POST" });
+    toast("Woke up — back in the queue");
+    await loadSnoozedCount();
+    openSnoozedView(); // refresh the open list
+  } catch (e) {
+    toast(`Failed: ${e.message}`);
+  }
 }
 
 // ── Demo mode ───────────────────────────────────────────────────────────────
@@ -217,7 +280,7 @@ function renderMessageData(data, suggestionPromise = null) {
   renderCard(data.message, data.rule_match, data.sender_suggestion);
   if (data.message.body_html) {
     const frame = document.getElementById("email-frame");
-    if (frame) frame.srcdoc = data.message.body_html;
+    if (frame) frame.srcdoc = prepEmailHtml(data.message.body_html);
   }
   attachSuggestion(suggestionPromise || fetchSuggestionFor(data.message.id), data.message.id);
   prefetchNext(data.message.id);
@@ -259,7 +322,8 @@ function renderCard(msg, ruleMatch, senderSuggestion) {
     }).join("");
 
   const bodyContent = msg.body_html
-    ? `<iframe class="card-body-frame" sandbox="" id="email-frame"></iframe>`
+    // allow-popups lets links open; NO allow-scripts, so email JS stays inert.
+    ? `<iframe class="card-body-frame" sandbox="allow-popups allow-popups-to-escape-sandbox" id="email-frame"></iframe>`
     : `<div class="card-body">${escHtml(msg.body || msg.snippet || "")}</div>`;
 
   // Build suggestion banners
@@ -418,6 +482,7 @@ async function doUndo(id, action) {
     undoStack = undoStack.filter(u => !(u.id === id && u.action === action));
     renderUndoBar();
     prefetch = null; // undo re-queues an email; re-evaluate what's next
+    if (action.startsWith("snooze:")) loadSnoozedCount();
     toast("Undone — showing it again");
     // Go back: re-render the undone email so the user can re-decide.
     if (entry?.msg) {
@@ -461,6 +526,7 @@ document.addEventListener("keydown", (e) => {
     case "z": e.preventDefault(); openSnoozeMenu(); break;
     case "s": e.preventDefault(); doSkip(); break;
     case "d": e.preventDefault(); openDiscuss(); break;
+    case "u": e.preventDefault(); undoNewest(); break;
   }
 });
 
@@ -553,6 +619,7 @@ async function doSnooze(hours) {
   await action(`/messages/${id}/snooze`, { hours });
   pushUndo(id, `snooze:${hours}`, currentMessage);
   toast(`Snoozed for ${hours >= 24 ? Math.round(hours / 24) + "d" : hours + "h"}`);
+  loadSnoozedCount();
   advanceCard();
 }
 
@@ -1103,6 +1170,14 @@ function toast(msg) {
   toastTimer = setTimeout(() => el.classList.remove("show"), 2500);
 }
 
+// Make in-email links usable + safe: open in a new tab, drop opener access.
+// Scripts stay inert because the iframe has no allow-scripts.
+function prepEmailHtml(html) {
+  let out = String(html).replace(/<a\s/gi, '<a target="_blank" rel="noopener noreferrer" ');
+  if (!/<base\b/i.test(out)) out = '<base target="_blank">' + out;
+  return out;
+}
+
 function escHtml(s) {
   return String(s)
     .replace(/&/g, "&amp;")
@@ -1164,7 +1239,13 @@ function handleDataAction(el) {
     case "label": doLabel(arg); break;
     case "snooze": doSnooze(parseInt(arg, 10)); break;
     case "undo": doUndo(id, arg); break;
+    case "wake": doWakeNow(id); break;
   }
+}
+
+function undoNewest() {
+  const u = undoStack[undoStack.length - 1];
+  if (u) doUndo(u.id, u.action);
 }
 
 document.addEventListener("click", e => {

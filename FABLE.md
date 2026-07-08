@@ -142,7 +142,7 @@ Every endpoint does `HTTPException(500, detail=str(e))` and the frontend toasts 
 ### done (count; "next up" peek deferred) — 3.2 No queue context — "how many left?"
 The one-card-at-a-time flow gives no sense of progress. Show "12 unread remaining" in the header (Gmail's `resultSizeEstimate` gives this almost free) and a small "next up" peek — the prefetch data is already there.
 
-### 3.3 Links inside emails don't work
+### done (links open in new tab; auto-height deferred) — 3.3 Links inside emails don't work
 The HTML body iframe uses `sandbox=""`, which blocks link navigation entirely — clicking a link silently does nothing. Fix: sanitize the HTML server-side (strip scripts/forms), rewrite links to `target="_blank" rel="noopener"`, and use `sandbox="allow-popups allow-popups-to-escape-sandbox"`. Also give the iframe auto-height (postMessage from a tiny injected script or `srcdoc` measurement) — a fixed-height scrollbox inside a page is awkward.
 
 ### 3.4 Modal accessibility & focus management
@@ -151,13 +151,13 @@ The label/snooze modal has no focus trap, focus isn't moved into it on open nor 
 ### 3.5 Settings page re-renders wholesale on every toggle
 Flipping one feature checkbox re-fetches settings + rules and rebuilds the entire page, losing scroll position and any open inline form. Update only the toggled row's state; keep forms mounted.
 
-### 3.6 Snooze is a black hole
+### done — 3.6 Snooze is a black hole
 There's no way to see what's snoozed or when it returns (`/snooze/list` exists, unused). Add a "Snoozed (3)" chip in the header opening a list with wake times + "wake now" — this pairs with bug 1.1.
 
 ### done (wording only) — 3.7 "Rule match: auto-archive" wording is misleading
 The banner says "auto-" but nothing is automatic — the user must click Apply. Either rename ("Rule suggests: Archive") or add a real auto-apply option per rule (with an activity log so it stays trustworthy).
 
-### 3.8 Undo bar copy and placement
+### done (added `u` shortcut for newest; two-deep bar kept) — 3.8 Undo bar copy and placement
 "Most recent / One before" labels are wordy and the two-item stack is unusual. A single toast-style "Archived — Undo (⌘Z)" with a `u` shortcut covers 95% of cases; keep the two-deep stack but bind `u` to the newest.
 
 ### 3.9 Error and empty states
@@ -168,7 +168,7 @@ The banner says "auto-" but nothing is automatic — the user must click Apply. 
 ### done (health check + grey-out; selector still in 2 places) — 3.10 Model selector duplication + no key validation
 The Ollama/OpenAI/Claude toggle appears in both the header and the discuss panel; neither indicates whether the corresponding key/host is actually configured — picking Claude with no `ANTHROPIC_API_KEY` just errors at use time. Grey out unconfigured backends (a `/health/ai` endpoint reporting which backends are usable is ~20 lines).
 
-### 3.11 Debug button is a first-class header item
+### done — 3.11 Debug button is a first-class header item
 "Debug" sits next to Triage/Analytics/Settings in the top nav. Hide behind a keyboard shortcut (`Ctrl+D`) or only show when `?debug=1`.
 
 ### done — 3.12 Keyboard discoverability

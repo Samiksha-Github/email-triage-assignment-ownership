@@ -2,6 +2,14 @@
 
 A running log of what was proposed, decided, and built — and why. Newest first.
 
+## 2026-07-08 (later still) — §3 UI/UX batch 2
+
+Screenshot in `docs/screenshots/snoozed-chip.png`.
+- **3.6 Snooze black hole → visible round-trip.** Snooze entries now store subject/sender; a header **"Snoozed (N)"** chip opens a list with wake times and a **"Wake now"** button (new `POST /snooze/{id}/wake`, which cancels the snooze so it re-enters the queue). Removed the dead `/snooze/due` endpoint.
+- **3.3 Email links work.** iframe `sandbox` now allows popups (still no `allow-scripts`, so email JS stays inert); links get `target=_blank rel="noopener noreferrer"` + a `<base target="_blank">` so clicking opens a new tab instead of silently doing nothing. Auto-height deferred (needs scripts in the frame).
+- **3.8 Undo `u` shortcut.** Bound `u` to undo the newest action; kept the two-deep bar.
+- **3.11 Debug hidden.** Debug button only shows with `?debug=1` — top nav is now just Triage / Analytics / Settings.
+
 ## 2026-07-08 (later) — §3 UI/UX batch 1
 
 Cohesive keyboard + header pass (all demo-worthy; screenshot in `docs/screenshots/triage-queue-and-suggest.png`):

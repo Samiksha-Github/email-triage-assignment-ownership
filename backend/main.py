@@ -330,7 +330,11 @@ class SnoozeBody(BaseModel):
 
 @app.post("/messages/{message_id}/snooze")
 def snooze_message(message_id: str, body: SnoozeBody):
-    entry = snooze.snooze_email(message_id, body.hours)
+    email = _get_email(message_id) or {}
+    entry = snooze.snooze_email(
+        message_id, body.hours,
+        subject=email.get("subject", ""), sender=email.get("sender", ""),
+    )
     # Don't mark_seen: the snoozed set already hides it, and marking it seen would
     # keep it hidden even after the snooze expires (until a server restart).
     _save_action(message_id, f"snooze:{body.hours}h")
@@ -342,9 +346,11 @@ def list_snoozed():
     return snooze.list_snoozed()
 
 
-@app.get("/snooze/due")
-def due_snoozes():
-    return snooze.get_due_snoozes()
+@app.post("/snooze/{message_id}/wake")
+def wake_snoozed(message_id: str):
+    """Cancel a snooze now so the email re-enters the queue immediately."""
+    snooze.cancel_snooze(message_id)
+    return {"ok": True}
 
 
 # ── Smart Replies ─────────────────────────────────────────────────────────────
