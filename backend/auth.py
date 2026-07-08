@@ -1,5 +1,6 @@
 import os
 import json
+import threading
 from google.oauth2.credentials import Credentials
 from google.auth.transport.requests import Request
 from google.auth.exceptions import RefreshError
@@ -31,7 +32,8 @@ def get_credentials(interactive: bool = False) -> Credentials:
         if not creds or not creds.valid:
             if not interactive:
                 raise AuthRequired(
-                    "Gmail authorization expired — run `python setup_auth.py` to re-authenticate."
+                    "Gmail authorization expired — reconnect from the app "
+                    "(or run `python3 backend/setup_auth.py`)."
                 )
             flow = InstalledAppFlow.from_client_secrets_file(
                 GOOGLE_CLIENT_SECRET_PATH, GMAIL_SCOPES
@@ -40,3 +42,50 @@ def get_credentials(interactive: bool = False) -> Credentials:
         with open(TOKEN_PATH, "w") as f:
             f.write(creds.to_json())
     return creds
+
+
+# ── In-app re-authentication (for the "Reconnect Gmail" button) ────────────────
+# Local-first: the server opens the user's browser for Google consent and, on
+# success, writes a fresh token.json. Runs in a background thread so the HTTP
+# request that triggered it returns immediately.
+
+_reauth = {"in_progress": False, "error": None}
+
+
+def is_authorized() -> bool:
+    try:
+        get_credentials(interactive=False)
+        return True
+    except Exception:
+        return False
+
+
+def start_reauth(on_done=None) -> None:
+    if _reauth["in_progress"]:
+        return
+    _reauth.update(in_progress=True, error=None)
+
+    def _run():
+        try:
+            flow = InstalledAppFlow.from_client_secrets_file(
+                GOOGLE_CLIENT_SECRET_PATH, GMAIL_SCOPES
+            )
+            creds = flow.run_local_server(port=0)  # opens the browser, waits for consent
+            with open(TOKEN_PATH, "w") as f:
+                f.write(creds.to_json())
+            if on_done:
+                on_done()
+        except Exception as e:  # surfaced to the UI via /auth/status
+            _reauth["error"] = str(e)
+        finally:
+            _reauth["in_progress"] = False
+
+    threading.Thread(target=_run, daemon=True).start()
+
+
+def reauth_status() -> dict:
+    return {
+        "authorized": is_authorized(),
+        "in_progress": _reauth["in_progress"],
+        "error": _reauth["error"],
+    }

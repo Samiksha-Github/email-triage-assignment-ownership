@@ -20,6 +20,13 @@ def _service():
     return _service_cache
 
 
+def reset_service() -> None:
+    """Drop the cached service so the next call rebuilds it with fresh credentials
+    (used after an in-app re-authentication)."""
+    global _service_cache
+    _service_cache = None
+
+
 def list_labels() -> list[dict]:
     if DEMO_MODE:
         return demo_data.LABELS

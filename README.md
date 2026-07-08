@@ -107,10 +107,16 @@ cp .env.example .env
 
 ```bash
 cd backend
-python setup_auth.py
+python3 setup_auth.py
 ```
 
 This opens your browser for Gmail permissions and saves `token.json`.
+(Must be run from `backend/` — the client-secret path is relative.)
+
+> **If your token later expires** (Google expires refresh tokens after 7 days
+> while the OAuth app is in "Testing" status), you don't need the CLI: the app
+> shows a **"Reconnect Gmail"** button that reruns the browser sign-in in place.
+> To stop the 7-day expiry, set the OAuth consent screen to **In production**.
 
 > **Security note:** `backend/client_secret.json` and `backend/token.json` are
 > secrets and are gitignored — never commit them. The token grants

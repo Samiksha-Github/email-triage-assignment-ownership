@@ -2,6 +2,15 @@
 
 A running log of what was proposed, decided, and built — and why. Newest first.
 
+## 2026-07-08 — In-app Gmail re-authentication
+
+**Problem:** Live token expired (Google expires refresh tokens after 7 days in "Testing" status). Every Gmail call 500'd; `setup_auth.py` was fussy (the error told users to run `python`, which doesn't exist here — only `python3` — and it must run from `backend/`).
+**Fixed:**
+- Global `AuthRequired` handler → clean **503 `{detail, auth_required}`** on every endpoint (not just wrapped ones); `fetchMessage` now throws on non-2xx so an expired token shows an actionable state, not a fake "Inbox clear".
+- **In-app re-auth:** `POST /auth/reconnect` runs the Google OAuth flow in a background thread (opens the browser locally), writes a fresh `token.json`, and resets the cached Gmail service; `GET /auth/status` reports `{authorized, in_progress, error}`. The UI shows a **"Reconnect Gmail"** button on auth-expiry and polls until authorized, then resumes automatically.
+- **Decision:** deliberately do NOT auto-fall-back to demo mode on expiry — that would show fake sample emails as if real. Show a clear reconnect prompt instead.
+- Fixed the CLI hint to `python3 backend/setup_auth.py`; documented the 7-day expiry + "In production" fix in the README.
+
 ## 2026-07-08 — Session summary (FABLE audit sweep)
 
 Worked through `FABLE.md` (external audit) top-to-bottom, marking each item `done` in place, committing + pushing at every review break. **Status at session end:**

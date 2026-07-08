@@ -236,8 +236,50 @@ async function loadNextCard() {
     const data = await fetchMessage(null);
     renderMessageData(data);
   } catch (e) {
+    if (e.authRequired) { renderReauth(); return; }
     setApp(`<div class="state-empty"><h2>Connection error</h2><p>${escHtml(e.message)}</p>
       <button class="btn btn-archive" onclick="loadNextCard()">Retry</button></div>`);
+  }
+}
+
+// ── Gmail re-authentication ─────────────────────────────────────────────────
+
+function renderReauth() {
+  setApp(`
+    <div class="state-empty">
+      <h2>Gmail sign-in needed</h2>
+      <p>Your Gmail authorization expired. Reconnect to keep triaging.</p>
+      <button class="btn btn-archive" onclick="reconnectGmail()">Reconnect Gmail</button>
+    </div>`);
+}
+
+async function reconnectGmail() {
+  try {
+    const r = await fetch(`${API}/auth/reconnect`, { method: "POST" });
+    if (!r.ok) throw new Error(await errText(r));
+    setApp(`
+      <div class="state-empty">
+        <h2>Finish signing in</h2>
+        <p>A browser window opened — complete Google sign-in and this will continue automatically.</p>
+        <div class="spinner"></div>
+      </div>`);
+    pollAuth();
+  } catch (e) {
+    toast(`Reconnect failed: ${e.message}`);
+  }
+}
+
+async function pollAuth() {
+  for (let i = 0; i < 120; i++) {           // up to ~3 min
+    await new Promise(res => setTimeout(res, 1500));
+    let s;
+    try { s = await (await fetch(`${API}/auth/status`)).json(); } catch { continue; }
+    if (s.authorized) { toast("Gmail reconnected"); loadNextCard(); loadStats(); return; }
+    if (s.error && !s.in_progress) {
+      setApp(`<div class="state-empty"><h2>Sign-in failed</h2><p>${escHtml(s.error)}</p>
+        <button class="btn btn-archive" onclick="renderReauth()">Try again</button></div>`);
+      return;
+    }
   }
 }
 
@@ -258,7 +300,14 @@ async function fetchMessage(excludeId) {
     ? `${API}/messages/next?exclude=${encodeURIComponent(excludeId)}`
     : `${API}/messages/next`;
   const r = await fetch(url);
-  if (!r.ok) throw new Error(await errText(r)); // don't render a 500/503 as "inbox clear"
+  if (!r.ok) {
+    // don't render a 500/503 as "inbox clear"
+    let detail = "Request failed", authReq = false;
+    try { const j = await r.json(); detail = j.detail || detail; authReq = !!j.auth_required; } catch {}
+    const err = new Error(detail);
+    err.authRequired = authReq;
+    throw err;
+  }
   return await r.json();
 }
 

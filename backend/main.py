@@ -238,6 +238,22 @@ def get_labels():
     return gmail_client.list_labels()
 
 
+@app.post("/auth/reconnect")
+def auth_reconnect():
+    """Kick off Google OAuth in the user's browser (local-first re-auth)."""
+    if DEMO_MODE:
+        raise HTTPException(400, "Running in demo mode — no Gmail to reconnect.")
+    auth.start_reauth(on_done=gmail_client.reset_service)
+    return {"started": True}
+
+
+@app.get("/auth/status")
+def auth_status():
+    if DEMO_MODE:
+        return {"authorized": True, "in_progress": False, "error": None, "demo": True}
+    return auth.reauth_status()
+
+
 @app.get("/health/ai")
 def ai_health():
     """Which AI backends are actually usable, so the UI can grey out the rest."""
