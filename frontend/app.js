@@ -63,7 +63,9 @@ async function init() {
 async function fetchLabels() {
   try {
     const r = await fetch(`${API}/labels`);
-    return await r.json();
+    if (!r.ok) return [];               // e.g. 503 while auth is expired
+    const data = await r.json();
+    return Array.isArray(data) ? data : []; // never let `labels` become a non-array
   } catch { return []; }
 }
 
@@ -131,7 +133,9 @@ function toggleHelp() {
 async function fetchSnoozed() {
   try {
     const r = await fetch(`${API}/snooze/list`);
-    return await r.json();
+    if (!r.ok) return [];
+    const data = await r.json();
+    return Array.isArray(data) ? data : [];
   } catch { return []; }
 }
 
@@ -274,7 +278,13 @@ async function pollAuth() {
     await new Promise(res => setTimeout(res, 1500));
     let s;
     try { s = await (await fetch(`${API}/auth/status`)).json(); } catch { continue; }
-    if (s.authorized) { toast("Gmail reconnected"); loadNextCard(); loadStats(); return; }
+    if (s.authorized) {
+      toast("Gmail reconnected");
+      labels = await fetchLabels(); // init's fetch failed while auth was expired — refresh now
+      loadNextCard();
+      loadStats();
+      return;
+    }
     if (s.error && !s.in_progress) {
       setApp(`<div class="state-empty"><h2>Sign-in failed</h2><p>${escHtml(s.error)}</p>
         <button class="btn btn-archive" onclick="renderReauth()">Try again</button></div>`);
