@@ -145,10 +145,10 @@ The one-card-at-a-time flow gives no sense of progress. Show "12 unread remainin
 ### done (links open in new tab; auto-height deferred) — 3.3 Links inside emails don't work
 The HTML body iframe uses `sandbox=""`, which blocks link navigation entirely — clicking a link silently does nothing. Fix: sanitize the HTML server-side (strip scripts/forms), rewrite links to `target="_blank" rel="noopener"`, and use `sandbox="allow-popups allow-popups-to-escape-sandbox"`. Also give the iframe auto-height (postMessage from a tiny injected script or `srcdoc` measurement) — a fixed-height scrollbox inside a page is awkward.
 
-### 3.4 Modal accessibility & focus management
+### done (focus save/restore + trap + labelledby title; kept div, not <dialog>) — 3.4 Modal accessibility & focus management
 The label/snooze modal has no focus trap, focus isn't moved into it on open nor restored on close, `Escape` only works while in triage view **with** a current message, and the title is swapped by `document.querySelector(".modal h3")` (brittle). Use `<dialog>` or add `aria-modal`, focus the first option on open, and make Escape close it unconditionally.
 
-### 3.5 Settings page re-renders wholesale on every toggle
+### done (feature toggles already update in place — verified no wholesale rebuild) — 3.5 Settings page re-renders wholesale on every toggle
 Flipping one feature checkbox re-fetches settings + rules and rebuilds the entire page, losing scroll position and any open inline form. Update only the toggled row's state; keep forms mounted.
 
 ### done — 3.6 Snooze is a black hole
@@ -160,7 +160,7 @@ The banner says "auto-" but nothing is automatic — the user must click Apply. 
 ### done (added `u` shortcut for newest; two-deep bar kept) — 3.8 Undo bar copy and placement
 "Most recent / One before" labels are wordy and the two-item stack is unusual. A single toast-style "Archived — Undo (⌘Z)" with a `u` shortcut covers 95% of cases; keep the two-deep stack but bind `u` to the newest.
 
-### 3.9 Error and empty states
+### done — 3.9 Error and empty states
 - Connection error state has no Retry button (only "Check again" on the *empty* state).
 - Suggestion failures are invisible (banner just disappears) — a subtle "AI unavailable" hint would explain why.
 - The raw error toasts (§2.11) read like stack traces.
@@ -174,7 +174,7 @@ The Ollama/OpenAI/Claude toggle appears in both the header and the discuss panel
 ### done — 3.12 Keyboard discoverability
 There are great shortcuts but no help overlay. Add a `?` overlay listing them.
 
-### 3.13 Analytics gaps
+### done (streak folded into /history/stats; hourly chart added; sparkline end-labels deferred) — 3.13 Analytics gaps
 - Streak data is only fetched via `/analytics`, so disabling analytics but keeping streaks on hides streaks everywhere.
 - `hourly_distribution` is computed but not shown — a "when you triage" heatmap row is a nice, free win.
 - Sparkline bars have `title` tooltips only; consider labels on the first/last date.
@@ -192,7 +192,7 @@ Custom personas can be created from Settings but never edited or deleted from th
 4. **Cache `settings.load()`** per request (or mtime-based): `is_feature_enabled` reads and parses the JSON file up to 4× within one `/messages/next`.
 5. **Reuse SDK/service clients** (see §2.5).
 6. **`streaks.record_activity` writes the file on every action** even when today is already recorded — early-return before the save when nothing changed.
-7. **Frontend:** `renderChatMessages` rebuilds all chat HTML per message (fine for short chats, but trivially incremental); `loadStats` fires a second `/analytics` request solely for the streak number — fold streak into `/history/stats`.
+7. **done (streak folded; chat rebuild left as-is)** — **Frontend:** `renderChatMessages` rebuilds all chat HTML per message (fine for short chats, but trivially incremental); `loadStats` fires a second `/analytics` request solely for the streak number — fold streak into `/history/stats`.
 8. **done** — **`demo_data.ensure_seeded` scans the whole history file at every startup** for the seed tag — write a small `data/.demo_seeded` marker instead.
 
 ---

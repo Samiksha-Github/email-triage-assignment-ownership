@@ -155,7 +155,6 @@ function fmtWake(iso) {
 
 async function openSnoozedView() {
   const list = await fetchSnoozed();
-  document.querySelector(".modal h3").textContent = "Snoozed emails";
   const el = document.getElementById("label-list");
   if (!list.length) {
     el.innerHTML = `<div class="muted" style="padding:8px 12px">Nothing snoozed.</div>`;
@@ -171,7 +170,7 @@ async function openSnoozedView() {
       </div>`)
       .join("");
   }
-  document.getElementById("label-modal").style.display = "flex";
+  showModal("Snoozed emails");
 }
 
 async function doWakeNow(id) {
@@ -237,7 +236,8 @@ async function loadNextCard() {
     const data = await fetchMessage(null);
     renderMessageData(data);
   } catch (e) {
-    setApp(`<div class="state-empty"><h2>Connection error</h2><p>${escHtml(e.message)}</p></div>`);
+    setApp(`<div class="state-empty"><h2>Connection error</h2><p>${escHtml(e.message)}</p>
+      <button class="btn btn-archive" onclick="loadNextCard()">Retry</button></div>`);
   }
 }
 
@@ -408,12 +408,21 @@ async function attachSuggestion(promise, msgId) {
     if (suggestion) {
       currentSuggestion = suggestion;
       renderSuggestion(suggestion);
-    } else if (el) {
-      el.style.display = "none";
+    } else {
+      showSuggestionHint("No AI suggestion for this one.");
     }
   } catch {
-    if (el) el.style.display = "none";
+    showSuggestionHint("AI unavailable.");
   }
+}
+
+// Replace the "thinking…" banner with a subtle muted note (instead of vanishing),
+// so the user knows why no suggestion appeared.
+function showSuggestionHint(text) {
+  const el = document.getElementById("ai-suggestion");
+  if (!el) return;
+  el.className = "ai-suggestion hint";
+  el.innerHTML = `<span class="ai-hint">${escHtml(text)}</span>`;
 }
 
 function renderSuggestion(s) {
@@ -478,7 +487,7 @@ async function doUndo(id, action) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ action }),
     });
-    if (!r.ok) throw new Error(await r.text());
+    if (!r.ok) throw new Error(await errText(r));
     undoStack = undoStack.filter(u => !(u.id === id && u.action === action));
     renderUndoBar();
     prefetch = null; // undo re-queues an email; re-evaluate what's next
@@ -573,7 +582,7 @@ async function action(path, body) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
     });
-    if (!r.ok) throw new Error(await r.text());
+    if (!r.ok) throw new Error(await errText(r));
     return await r.json();
   } finally {
     disableButtons(false);
@@ -582,18 +591,32 @@ async function action(path, body) {
 
 // ── Label modal ────────────────────────────────────────────────────────────
 
+let _modalReturnFocus = null;
+
+// Open the shared picker modal: set its title, move focus in, remember where
+// focus came from so we can restore it on close (accessibility).
+function showModal(title) {
+  document.getElementById("modal-title").textContent = title;
+  const modal = document.getElementById("label-modal");
+  modal.style.display = "flex";
+  _modalReturnFocus = document.activeElement;
+  const first = modal.querySelector("[tabindex], button");
+  if (first) first.focus();
+}
+
+function closeModal() {
+  document.getElementById("label-modal").style.display = "none";
+  if (_modalReturnFocus && _modalReturnFocus.focus) _modalReturnFocus.focus();
+  _modalReturnFocus = null;
+}
+
 function openLabelModal() {
-  document.querySelector(".modal h3").textContent = "Apply label";
   const list = document.getElementById("label-list");
   list.innerHTML = labels
     .filter(l => !["INBOX","SENT","TRASH","SPAM"].includes(l.id))
     .map(l => `<div class="label-item" role="option" tabindex="0" data-act="label" data-arg="${escAttr(l.id)}">${escHtml(l.name)}</div>`)
     .join("");
-  document.getElementById("label-modal").style.display = "flex";
-}
-
-function closeModal() {
-  document.getElementById("label-modal").style.display = "none";
+  showModal("Apply label");
 }
 
 // ── Snooze menu ───────────────────────────────────────────────────────────
@@ -605,12 +628,11 @@ function openSnoozeMenu() {
     { label: "Tomorrow", hours: 24 },
     { label: "Next week", hours: 168 },
   ];
-  document.querySelector(".modal h3").textContent = "Snooze until";
   const list = document.getElementById("label-list");
   list.innerHTML = options
     .map(o => `<div class="label-item" role="option" tabindex="0" data-act="snooze" data-arg="${o.hours}">${escHtml(o.label)}</div>`)
     .join("");
-  document.getElementById("label-modal").style.display = "flex";
+  showModal("Snooze until");
 }
 
 async function doSnooze(hours) {
@@ -732,7 +754,9 @@ async function sendChat() {
     const text = await r.text();
     if (!r.ok) {
       debugLog("ERR", `HTTP ${r.status}`, text);
-      throw new Error(text);
+      let msg = text;
+      try { msg = JSON.parse(text).detail || msg; } catch {}
+      throw new Error(msg);
     }
     const data = JSON.parse(text);
     debugLog("RES", "discuss OK", { reply: data.reply?.slice(0, 200) });
@@ -795,7 +819,7 @@ async function saveDraft() {
         in_reply_to: currentMessage.message_id_header || "",
       }),
     });
-    if (!r.ok) throw new Error(await r.text());
+    if (!r.ok) throw new Error(await errText(r));
     toast("Draft saved to Gmail");
   } catch (e) {
     toast(`Failed: ${e.message}`);
@@ -838,6 +862,17 @@ async function renderAnalytics() {
       return `<div class="spark-bar" style="height:${Math.max(h, 1)}px" title="${title}"></div>`;
     }).join("");
 
+    // Hourly distribution ("when you triage")
+    const hourly = data.hourly_distribution || [];
+    const maxHour = Math.max(...hourly, 1);
+    const hourBars = hourly.map((c, h) => {
+      const pct = Math.round(c / maxHour * 100);
+      return `<div class="hour-col" title="${h}:00 — ${c}">
+        <div class="hour-bar" style="height:${Math.max(pct, 2)}%"></div>
+        ${h % 6 === 0 ? `<span class="hour-tick">${h}</span>` : ""}
+      </div>`;
+    }).join("");
+
     // Top senders
     const senderRows = (data.top_senders || []).slice(0, 8).map(s =>
       `<div class="sender-row"><span class="sender-name">${escHtml(s.name)}</span><span class="sender-count">${s.count}</span></div>`
@@ -868,6 +903,10 @@ async function renderAnalytics() {
         <div class="analytics-card full-width">
           <h3>Last 30 days</h3>
           <div class="sparkline">${sparkBars}</div>
+        </div>
+        <div class="analytics-card full-width">
+          <h3>When you triage</h3>
+          <div class="hour-chart">${hourBars}</div>
         </div>
         <div class="analytics-card">
           <h3>Actions</h3>
@@ -1178,6 +1217,14 @@ function prepEmailHtml(html) {
   return out;
 }
 
+// Pull a human message out of an error response (backend sends {detail} or {error}).
+async function errText(r) {
+  try {
+    const j = JSON.parse(await r.text());
+    return j.detail || j.error || "Request failed";
+  } catch { return "Request failed"; }
+}
+
 function escHtml(s) {
   return String(s)
     .replace(/&/g, "&amp;")
@@ -1204,14 +1251,9 @@ async function loadStats() {
     const el = document.getElementById("status-text");
     if (el && stats.total > 0) {
       let text = `${stats.total} triaged`;
-      if (featureEnabled("streaks")) {
-        try {
-          const sr = await fetch(`${API}/analytics`);
-          const ad = await sr.json();
-          if (ad.streak?.current_streak > 0) {
-            text += ` · ${ad.streak.current_streak}d streak`;
-          }
-        } catch {}
+      // Streak now comes folded into /history/stats — no second request.
+      if (featureEnabled("streaks") && stats.streak?.current_streak > 0) {
+        text += ` · ${stats.streak.current_streak}d streak`;
       }
       el.textContent = text;
     }
@@ -1222,6 +1264,16 @@ async function loadStats() {
 
 document.getElementById("label-modal").addEventListener("click", e => {
   if (e.target === e.currentTarget) closeModal();
+});
+
+// Keep Tab focus inside the open modal (accessibility).
+document.getElementById("label-modal").addEventListener("keydown", e => {
+  if (e.key !== "Tab") return;
+  const items = e.currentTarget.querySelectorAll("button, [tabindex]:not([tabindex='-1'])");
+  if (!items.length) return;
+  const first = items[0], last = items[items.length - 1];
+  if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+  else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
 });
 
 document.getElementById("help-overlay").addEventListener("click", e => {

@@ -2,6 +2,14 @@
 
 A running log of what was proposed, decided, and built — and why. Newest first.
 
+## 2026-07-08 (§3 batch 3) — accessibility, error states, analytics
+
+Screenshot in `docs/screenshots/analytics-hourly.png`.
+- **3.4 Modal a11y.** Shared `showModal()`/`closeModal()` save & restore focus, a Tab focus-trap keeps focus inside, title has a stable id (`aria-labelledby`), `aria-modal="true"`. (Kept the div rather than migrating to `<dialog>`.)
+- **3.9 Error/empty states.** Connection-error state gets a **Retry** button; a failed/empty AI suggestion now shows a muted "AI unavailable / No suggestion" hint instead of vanishing; added `errText()` so toasts show the backend's `detail` message (paired with 2.11) rather than raw JSON.
+- **3.13 Analytics gaps.** Streak folded into `/history/stats` (survives analytics-off, and kills the header's second `/analytics` request — also closes §4.7); added the **"When you triage"** hourly-distribution chart (was computed, never shown).
+- **3.5** Verified feature toggles already update in place (no wholesale rebuild) — no change needed.
+
 ## 2026-07-08 (later still) — §3 UI/UX batch 2
 
 Screenshot in `docs/screenshots/snoozed-chip.png`.

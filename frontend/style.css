@@ -870,6 +870,37 @@ header h1 {
 
 .spark-bar:hover { opacity: 1; }
 
+/* Hourly "when you triage" chart */
+.hour-chart {
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 56px;
+}
+.hour-col {
+  flex: 1;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  align-items: center;
+  position: relative;
+}
+.hour-bar {
+  width: 100%;
+  background: var(--accent);
+  border-radius: 2px 2px 0 0;
+  opacity: 0.7;
+  transition: opacity var(--transition);
+}
+.hour-col:hover .hour-bar { opacity: 1; }
+.hour-tick {
+  position: absolute;
+  bottom: -16px;
+  font-size: 0.5625rem;
+  color: var(--text-secondary);
+}
+
 /* Sender rows */
 .sender-row {
   display: flex;
@@ -1136,6 +1167,14 @@ header h1 {
   color: var(--text-secondary);
   background: var(--surface2);
   border-color: var(--border);
+}
+
+/* Muted note shown when the AI had no suggestion or was unavailable. */
+.ai-suggestion.hint {
+  color: var(--text-secondary);
+  background: var(--surface2);
+  border-color: var(--border);
+  font-size: 0.75rem;
 }
 
 .ai-suggestion .ai-text { flex: 1; }

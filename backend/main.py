@@ -522,7 +522,12 @@ def delete_persona(persona_id: str):
 
 @app.get("/history/stats")
 def history_stats():
-    return email_history.get_history_stats()
+    stats = email_history.get_history_stats()
+    # Fold in the streak so it survives even when analytics is disabled, and the
+    # header doesn't need a second /analytics request just for the streak number.
+    if settings.is_feature_enabled("streaks"):
+        stats["streak"] = streaks.get_streak_info()
+    return stats
 
 
 @app.get("/history/recent")

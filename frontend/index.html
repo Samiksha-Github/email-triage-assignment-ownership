@@ -53,9 +53,9 @@
     </div>
   </main>
 
-  <div id="label-modal" class="modal-backdrop" style="display:none" role="dialog" aria-label="Picker">
+  <div id="label-modal" class="modal-backdrop" style="display:none" role="dialog" aria-modal="true" aria-labelledby="modal-title">
     <div class="modal">
-      <h3>Apply label</h3>
+      <h3 id="modal-title">Apply label</h3>
       <div id="label-list" class="label-list" role="listbox"></div>
       <button class="modal-close" onclick="closeModal()">Cancel</button>
     </div>
