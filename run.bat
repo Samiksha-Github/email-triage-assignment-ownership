@@ -5,7 +5,12 @@ setlocal
 set SCRIPT_DIR=%~dp0
 set BACKEND_DIR=%SCRIPT_DIR%backend
 set PYTHON=%SCRIPT_DIR%.venv\Scripts\python.exe
-set UVICORN=%SCRIPT_DIR%.venv\Scripts\uvicorn.exe
+
+if not exist "%PYTHON%" (
+    echo Project virtual environment not found.
+    echo Run: python -m venv .venv ^&^& .venv\Scripts\python.exe -m pip install -r requirements.txt
+    exit /b 1
+)
 
 cd /d "%BACKEND_DIR%"
 

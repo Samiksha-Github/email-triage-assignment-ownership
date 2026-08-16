@@ -10,6 +10,7 @@ import json
 from collections import Counter
 from datetime import datetime, timedelta
 from pathlib import Path
+from config import DEMO_MODE
 
 DATA_DIR = Path(__file__).parent.parent / "data"
 HISTORY_FILE = DATA_DIR / "email_history.jsonl"
@@ -25,7 +26,10 @@ def _load_records() -> list[dict]:
             if not line:
                 continue
             try:
-                records.append(json.loads(line))
+                record = json.loads(line)
+                if record.get("__demo_seed__") and not DEMO_MODE:
+                    continue
+                records.append(record)
             except json.JSONDecodeError:
                 continue
     return records

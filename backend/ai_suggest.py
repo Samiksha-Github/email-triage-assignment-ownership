@@ -12,25 +12,31 @@ import ai_router
 import email_history
 import rules_engine
 import sender_reputation
+import label_guide
 
 ALLOWED_ACTIONS = {"archive", "mark-read", "skip", "snooze", "label", "reply"}
 
 _SYSTEM_PROMPT = """\
 You are an email triage assistant. Given an email and the user's past behaviour,
-recommend exactly ONE action from this list:
-- archive: no action needed, file it away (newsletters, receipts, notifications)
+recommend exactly ONE action. Prefer filing into a specific Gmail label whenever a
+label is a reasonable fit; applying a label also archives the message from the inbox.
+Available actions:
+- label: file under exactly one supplied Gmail label and remove from inbox
+- archive: remove from inbox only when no supplied label is useful
 - mark-read: acknowledge, no reply needed
 - skip: unclear, leave the decision for later
 - snooze: not now, deal with it later
-- label: should be categorised (the user will pick which label)
 - reply: needs a written response
 
-Weigh the user's past behaviour heavily: if they almost always archive a sender,
-suggest archive. Respond with ONLY a JSON object, no prose:
-{"action": "<one of the allowed actions>", "reason": "<max 12 words>"}"""
+The label guide below is user-authored and authoritative. Weigh prior label choices
+and sender behaviour heavily, but never invent a label or label id. Respond with ONLY
+a JSON object, no prose. For label actions include label_id and label_name:
+{"action":"label","label_id":"<exact id>","label_name":"<exact name>","reason":"<max 12 words>"}
+For other actions:
+{"action":"<allowed action>","reason":"<max 12 words>"}"""
 
 
-def _context(email: dict) -> str:
+def _context(email: dict, labels: list[dict] | None = None) -> str:
     parts = [
         "--- Email to triage ---",
         f"From: {email.get('sender', '')}",
@@ -38,6 +44,9 @@ def _context(email: dict) -> str:
         f"\n{(email.get('body') or email.get('snippet') or '')[:1500]}",
         "--- End email ---",
     ]
+
+    if labels:
+        parts.append("\n--- Gmail labels and user guide ---\n" + label_guide.format_for_prompt(labels))
 
     rep = sender_reputation.get_sender_score(email.get("sender", ""))
     if rep.get("total_from_sender"):
@@ -68,17 +77,18 @@ def _context(email: dict) -> str:
     return "\n".join(parts)
 
 
-def suggest_action(email: dict, model_backend: str = "openai", model: str = None) -> dict | None:
-    """Return {"action", "reason"} or None if the model gave nothing usable."""
+def suggest_action(email: dict, model_backend: str = "openai", model: str = None,
+                   labels: list[dict] | None = None) -> dict | None:
+    """Return a validated action (and concrete label when applicable)."""
     messages = [
         {"role": "system", "content": _SYSTEM_PROMPT},
-        {"role": "user", "content": _context(email)},
+        {"role": "user", "content": _context(email, labels)},
     ]
     reply = ai_router.chat(messages, model_backend=model_backend, model=model)
-    return _parse(reply)
+    return _parse(reply, labels)
 
 
-def _parse(reply: str) -> dict | None:
+def _parse(reply: str, labels: list[dict] | None = None) -> dict | None:
     match = re.search(r"\{.*\}", reply or "", re.DOTALL)
     if not match:
         return None
@@ -89,7 +99,18 @@ def _parse(reply: str) -> dict | None:
     action = str(data.get("action", "")).strip().lower()
     if action not in ALLOWED_ACTIONS:
         return None
-    return {"action": action, "reason": str(data.get("reason", "")).strip()[:120]}
+    result = {"action": action, "reason": str(data.get("reason", "")).strip()[:120]}
+    if action == "label":
+        supplied = [l for l in (labels or []) if l.get("id") not in {"INBOX", "SENT", "TRASH", "SPAM"}]
+        requested_id = str(data.get("label_id", "")).strip()
+        requested_name = str(data.get("label_name", "")).strip().casefold()
+        label = next((l for l in supplied if l.get("id") == requested_id), None)
+        if label is None and requested_name:
+            label = next((l for l in supplied if str(l.get("name", "")).casefold() == requested_name), None)
+        if label is None:
+            return None
+        result.update({"label_id": label["id"], "label_name": label["name"]})
+    return result
 
 
 if __name__ == "__main__":
@@ -100,4 +121,8 @@ if __name__ == "__main__":
     assert _parse('{"action": "delete"}') is None  # not allowed
     assert _parse("not json") is None
     assert _parse('{"action":"SKIP","reason":""}')["action"] == "skip"
+    assert _parse('{"action":"label","label_id":"x","label_name":"Money"}',
+                  [{"id": "x", "name": "Money"}])["label_id"] == "x"
+    assert _parse('{"action":"label","label_id":"made-up"}',
+                  [{"id": "x", "name": "Money"}]) is None
     print("ai_suggest parser OK")

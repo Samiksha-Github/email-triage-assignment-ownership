@@ -1,5 +1,6 @@
 import base64
 import email as email_lib
+import time
 from typing import Optional
 from googleapiclient.discovery import build
 from auth import get_credentials
@@ -9,6 +10,7 @@ import demo_data
 
 
 _service_cache = None  # ponytail: single-user app, one cached Gmail service is enough
+_labels_cache: tuple[float, list[dict]] | None = None
 
 
 def _service():
@@ -23,21 +25,27 @@ def _service():
 def reset_service() -> None:
     """Drop the cached service so the next call rebuilds it with fresh credentials
     (used after an in-app re-authentication)."""
-    global _service_cache
+    global _service_cache, _labels_cache
     _service_cache = None
+    _labels_cache = None
 
 
 def list_labels() -> list[dict]:
     if DEMO_MODE:
         return demo_data.LABELS
+    global _labels_cache
+    if _labels_cache and time.monotonic() - _labels_cache[0] < 300:
+        return [dict(label) for label in _labels_cache[1]]
     result = _service().users().labels().list(userId="me").execute()
     labels = result.get("labels", [])
     # Filter to user-created labels and some system ones that are useful
-    return [
+    user_labels = [
         {"id": l["id"], "name": l["name"]}
         for l in labels
         if l["type"] == "user" or l["name"] in ("INBOX", "SENT", "TRASH", "SPAM")
     ]
+    _labels_cache = (time.monotonic(), user_labels)
+    return [dict(label) for label in user_labels]
 
 
 def _decode_body(payload: dict) -> tuple[str, str]:
@@ -94,17 +102,25 @@ def _format_message(full: dict) -> dict:
     }
 
 
-def get_next_unread(skip_ids: Optional[set] = None) -> Optional[dict]:
+def get_next_unread(skip_ids: Optional[set] = None, include_read: bool = False) -> Optional[dict]:
+    """Return the newest inbox message in the selected triage mode.
+
+    Normal mode keeps the original unread-primary focus. Include-read mode scans
+    the whole inbox, including already-read messages and non-primary categories.
+    Gmail's messages.list returns newest messages first.
+    """
     skip_ids = skip_ids or get_seen_ids()
     if DEMO_MODE:
         for msg in demo_data.INBOX:
-            if msg["id"] not in skip_ids:
+            is_unread = "UNREAD" in msg.get("label_ids", [])
+            if msg["id"] not in skip_ids and (include_read or is_unread):
                 return dict(msg)
         return None
     svc = _service()
     page_token = None
+    query = "in:inbox" if include_read else "is:unread category:primary"
     while True:
-        kwargs = {"userId": "me", "q": "is:unread category:primary", "maxResults": 50}
+        kwargs = {"userId": "me", "q": query, "maxResults": 50}
         if page_token:
             kwargs["pageToken"] = page_token
         result = svc.users().messages().list(**kwargs).execute()
@@ -122,14 +138,19 @@ def get_next_unread(skip_ids: Optional[set] = None) -> Optional[dict]:
             return None
 
 
-def unread_remaining(skip_ids: Optional[set] = None) -> int:
-    """How many unread primary emails are left (minus this session's handled ones)."""
+def unread_remaining(skip_ids: Optional[set] = None, include_read: bool = False) -> int:
+    """Approximate queue size, minus messages handled during this app session."""
     skip_ids = skip_ids or set()
     if DEMO_MODE:
-        return sum(1 for m in demo_data.INBOX if m["id"] not in skip_ids)
+        return sum(
+            1 for m in demo_data.INBOX
+            if m["id"] not in skip_ids
+            and (include_read or "UNREAD" in m.get("label_ids", []))
+        )
     # resultSizeEstimate is a cheap approximate count from Gmail.
+    query = "in:inbox" if include_read else "is:unread category:primary"
     result = _service().users().messages().list(
-        userId="me", q="is:unread category:primary", maxResults=1
+        userId="me", q=query, maxResults=1
     ).execute()
     return max(result.get("resultSizeEstimate", 0) - len(skip_ids), 0)
 
@@ -187,13 +208,47 @@ def mark_unread(message_id: str) -> None:
     ).execute()
 
 
-def apply_label(message_id: str, label_id: str) -> None:
+def apply_label(message_id: str, label_id: str, mark_as_read: bool = True) -> None:
+    """Apply a label, optionally marking the message read."""
     if DEMO_MODE:
         return
+    body = {"addLabelIds": [label_id]}
+    if mark_as_read:
+        body["removeLabelIds"] = ["UNREAD"]
     _service().users().messages().modify(
         userId="me",
         id=message_id,
-        body={"addLabelIds": [label_id]},
+        body=body,
+    ).execute()
+
+
+def apply_label_and_archive(message_id: str, label_id: str,
+                            mark_as_read: bool = True) -> None:
+    """Label and archive a message, optionally preserving its unread state."""
+    if DEMO_MODE:
+        return
+    remove_labels = ["INBOX"]
+    if mark_as_read:
+        remove_labels.append("UNREAD")
+    _service().users().messages().modify(
+        userId="me",
+        id=message_id,
+        body={"addLabelIds": [label_id], "removeLabelIds": remove_labels},
+    ).execute()
+
+
+def undo_label_and_archive(message_id: str, label_id: str,
+                           restore_unread: bool = True) -> None:
+    """Undo label filing while restoring the message's prior read state."""
+    if DEMO_MODE:
+        return
+    add_labels = ["INBOX"]
+    if restore_unread:
+        add_labels.append("UNREAD")
+    _service().users().messages().modify(
+        userId="me",
+        id=message_id,
+        body={"addLabelIds": add_labels, "removeLabelIds": [label_id]},
     ).execute()
 
 

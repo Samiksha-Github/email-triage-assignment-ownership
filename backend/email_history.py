@@ -13,6 +13,7 @@ from datetime import datetime
 from pathlib import Path
 
 import atomicio
+from config import DEMO_MODE
 
 DATA_DIR = Path(__file__).parent.parent / "data"
 HISTORY_FILE = DATA_DIR / "email_history.jsonl"
@@ -23,7 +24,8 @@ def _ensure_data_dir():
     DATA_DIR.mkdir(exist_ok=True)
 
 
-def save_email(email: dict, action: str, draft_body: str = None) -> None:
+def save_email(email: dict, action: str, draft_body: str = None,
+               details: dict = None) -> None:
     """Save an email interaction to history."""
     _ensure_data_dir()
     record = {
@@ -35,6 +37,7 @@ def save_email(email: dict, action: str, draft_body: str = None) -> None:
         "body": email.get("body", email.get("snippet", "")),
         "action": action,
         "draft_body": draft_body,
+        "details": details or {},
         "saved_at": datetime.now().isoformat(),
     }
     with open(HISTORY_FILE, "a", encoding="utf-8") as f:
@@ -84,6 +87,8 @@ def search_history(query: str, max_results: int = MAX_SEARCH_RESULTS) -> list[di
                 record = json.loads(line)
             except json.JSONDecodeError:
                 continue
+            if record.get("__demo_seed__") and not DEMO_MODE:
+                continue
 
             # Build searchable text from all fields
             text = " ".join([
@@ -92,6 +97,7 @@ def search_history(query: str, max_results: int = MAX_SEARCH_RESULTS) -> list[di
                 record.get("body", ""),
                 record.get("draft_body", "") or "",
                 record.get("action", ""),
+                json.dumps(record.get("details", {}), ensure_ascii=False),
             ]).lower()
             text_words = set(_tokenize(text))
 
@@ -118,6 +124,8 @@ def get_history_stats() -> dict:
                 continue
             try:
                 record = json.loads(line)
+                if record.get("__demo_seed__") and not DEMO_MODE:
+                    continue
                 total += 1
                 act = record.get("action", "unknown")
                 actions[act] = actions.get(act, 0) + 1
@@ -139,7 +147,10 @@ def get_recent_emails(n: int = 10) -> list[dict]:
             if not line:
                 continue
             try:
-                records.append(json.loads(line))
+                record = json.loads(line)
+                if record.get("__demo_seed__") and not DEMO_MODE:
+                    continue
+                records.append(record)
             except json.JSONDecodeError:
                 continue
 
@@ -155,7 +166,11 @@ def format_context_for_ai(results: list[dict]) -> str:
     for r in results:
         lines.append(f"\nSubject: {r.get('subject', 'N/A')}")
         lines.append(f"From: {r.get('sender', 'N/A')}")
-        lines.append(f"Action taken: {r.get('action', 'N/A')}")
+        action = r.get("action", "N/A")
+        label_name = r.get("details", {}).get("label_name")
+        if action.startswith("label:") and label_name:
+            action = f"filed under {label_name} ({action})"
+        lines.append(f"Action taken: {action}")
         if r.get("draft_body"):
             lines.append(f"Reply drafted: {r['draft_body'][:200]}")
         lines.append("---")

@@ -22,6 +22,8 @@ import streaks
 import personas
 import ai_suggest
 import demo_data
+import action_log
+import label_guide
 from config import FRONTEND_ORIGIN, DEMO_MODE
 
 app = FastAPI(title="Email Triage")
@@ -97,17 +99,18 @@ def _get_email(message_id: str) -> Optional[dict]:
 
 
 @app.get("/messages/next")
-def next_message(exclude: Optional[str] = None):
+def next_message(exclude: Optional[str] = None, include_read: bool = False):
     # `exclude` lets the client peek 1 email ahead (prefetch) without marking
     # the currently-shown email as seen.
     snooze.get_due_snoozes()  # sweep expired snoozes so they drop out of the hidden set
     base_skip = session_state.get_seen_ids() | snooze.get_snoozed_ids()
-    remaining = gmail_client.unread_remaining(base_skip)  # ignore `exclude` so the count is stable
+    remaining = gmail_client.unread_remaining(base_skip, include_read=include_read)
     skip_ids = base_skip | {exclude} if exclude else base_skip
-    msg = gmail_client.get_next_unread(skip_ids=skip_ids)
+    msg = gmail_client.get_next_unread(skip_ids=skip_ids, include_read=include_read)
     if msg is None:
         return {"done": True, "message": None, "rule_match": None,
-                "sender_suggestion": None, "remaining": remaining}
+                "sender_suggestion": None, "remaining": remaining,
+                "include_read": include_read}
     _cache_email(msg)
 
     # Check rules engine
@@ -132,6 +135,7 @@ def next_message(exclude: Optional[str] = None):
         "rule_match": rule_match,
         "sender_suggestion": sender_suggestion,
         "remaining": remaining,
+        "include_read": include_read,
     }
 
 
@@ -148,7 +152,8 @@ def suggest(message_id: str, body: SuggestBody):
         return {"suggestion": None}
     try:
         suggestion = ai_suggest.suggest_action(
-            email_data, model_backend=body.model, model=body.model_name
+            email_data, model_backend=body.model, model=body.model_name,
+            labels=gmail_client.list_labels(),
         )
         return {"suggestion": suggestion}
     except Exception as e:
@@ -158,6 +163,7 @@ def suggest(message_id: str, body: SuggestBody):
 
 class UndoBody(BaseModel):
     action: str
+    was_unread: bool = True
 
 
 @app.post("/messages/{message_id}/undo")
@@ -167,14 +173,18 @@ def undo(message_id: str, body: UndoBody):
         if action == "archive":
             gmail_client.unarchive_message(message_id)
         elif action == "mark-read":
-            gmail_client.mark_unread(message_id)
+            if body.was_unread:
+                gmail_client.mark_unread(message_id)
         elif action.startswith("label:"):
-            gmail_client.remove_label(message_id, action.split(":", 1)[1])
+            gmail_client.undo_label_and_archive(
+                message_id, action.split(":", 1)[1], restore_unread=body.was_unread
+            )
         elif action.startswith("snooze:"):
             snooze.cancel_snooze(message_id)
         # "skip" needs no Gmail change.
         session_state.unmark_seen(message_id)
         email_history.remove_last_action(message_id)
+        action_log.record("undo", action, _get_email(message_id), source="manual")
         return {"ok": True}
     except Exception as e:
         raise _http_error(e)
@@ -204,15 +214,34 @@ def mark_read(message_id: str):
 
 class LabelBody(BaseModel):
     label_id: str
+    archive: bool = True
+    mark_read: bool = True
+    source: Literal["manual", "quick", "ai", "rule"] = "manual"
 
 
 @app.post("/messages/{message_id}/label")
 def label(message_id: str, body: LabelBody):
     try:
-        gmail_client.apply_label(message_id, body.label_id)
+        available = {label["id"]: label for label in gmail_client.list_labels()}
+        chosen = available.get(body.label_id)
+        if not chosen or body.label_id in {"INBOX", "SENT", "TRASH", "SPAM"}:
+            raise HTTPException(400, "That Gmail label is not available.")
+        if body.archive:
+            gmail_client.apply_label_and_archive(
+                message_id, body.label_id, mark_as_read=body.mark_read
+            )
+        else:
+            gmail_client.apply_label(
+                message_id, body.label_id, mark_as_read=body.mark_read
+            )
         session_state.mark_seen(message_id)
-        _save_action(message_id, f"label:{body.label_id}")
-        return {"ok": True}
+        _save_action(message_id, f"label:{body.label_id}", source=body.source,
+                     details={"label_id": body.label_id, "label_name": chosen["name"],
+                              "archived": body.archive, "marked_read": body.mark_read})
+        return {"ok": True, "label": chosen, "archived": body.archive,
+                "marked_read": body.mark_read}
+    except HTTPException:
+        raise
     except Exception as e:
         raise _http_error(e)
 
@@ -224,9 +253,11 @@ def skip(message_id: str):
     return {"ok": True}
 
 
-def _save_action(message_id: str, action: str, draft_body: str = None):
+def _save_action(message_id: str, action: str, draft_body: str = None,
+                 source: str = "manual", details: dict = None):
     email_data = _get_email(message_id) or {"id": message_id}
-    email_history.save_email(email_data, action, draft_body)
+    action_log.record("action", action, email_data, source=source, details=details)
+    email_history.save_email(email_data, action, draft_body, details=details)
     if settings.is_feature_enabled("streaks"):
         streaks.record_activity()
 
@@ -235,7 +266,7 @@ def _save_action(message_id: str, action: str, draft_body: str = None):
 
 @app.get("/labels")
 def get_labels():
-    return gmail_client.list_labels()
+    return label_guide.enrich(gmail_client.list_labels())
 
 
 @app.post("/auth/reconnect")
@@ -374,6 +405,7 @@ def list_snoozed():
 def wake_snoozed(message_id: str):
     """Cancel a snooze now so the email re-enters the queue immediately."""
     snooze.cancel_snooze(message_id)
+    action_log.record("action", "wake-snoozed", _get_email(message_id))
     return {"ok": True}
 
 
@@ -444,6 +476,7 @@ def get_analytics():
     if not settings.is_feature_enabled("analytics"):
         return {"enabled": False}
     data = analytics.get_full_analytics()
+    data["audit"] = action_log.get_stats(include_demo=DEMO_MODE)
     data["enabled"] = True
     if settings.is_feature_enabled("streaks"):
         data["streak"] = streaks.get_streak_info()
@@ -547,6 +580,7 @@ def delete_persona(persona_id: str):
 @app.get("/history/stats")
 def history_stats():
     stats = email_history.get_history_stats()
+    stats["audit"] = action_log.get_stats(include_demo=DEMO_MODE)
     # Fold in the streak so it survives even when analytics is disabled, and the
     # header doesn't need a second /analytics request just for the streak number.
     if settings.is_feature_enabled("streaks"):

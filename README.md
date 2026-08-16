@@ -1,211 +1,329 @@
 # Email Triage
 
-A local-first web app for triaging your Gmail inbox one message at a time. No cloud services required beyond the AI provider of your choice -- your emails stay on your machine.
+Email Triage is a local-first Gmail workspace that turns an inbox into a short series
+of decisions. It shows one message at a time, recommends what to do with it, and can
+prepare a reply—but you approve every label, archive, snooze, and draft.
 
-![Python](https://img.shields.io/badge/python-3.10+-blue)
-![License](https://img.shields.io/badge/license-MIT-green)
-![Demo mode](https://img.shields.io/badge/demo%20mode-no%20setup%20needed-orange)
+[![CI](https://github.com/seb-krols/email_triage/actions/workflows/ci.yml/badge.svg)](https://github.com/seb-krols/email_triage/actions/workflows/ci.yml)
+![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-3776AB?logo=python&logoColor=white)
+![FastAPI](https://img.shields.io/badge/FastAPI-009688?logo=fastapi&logoColor=white)
+[![MIT License](https://img.shields.io/badge/license-MIT-2f855a.svg)](LICENSE)
 
-![Email Triage — triage view](docs/screenshots/triage.png)
+![Email Triage interface](docs/screenshots/triage-queue-and-suggest.png)
 
-## Why
+## The idea
 
-Most email clients optimize for volume. Email Triage optimizes for *decisions*. It shows you one unread email at a time and asks: archive, label, reply, or skip? Pair it with a local LLM (Ollama) or a cloud model (OpenAI / Claude) to draft replies without leaving the flow.
+Email creates pressure partly because every visit asks you to scan a long list,
+remember context, decide what matters, and write replies from scratch. This project
+reduces that cognitive load without replacing your judgment.
 
-## Try it in 30 seconds (no Gmail, no API key)
+The app narrows the job to one email and one decision. AI supplies a concrete action,
+an exact Gmail label, or a useful first draft. You remain the final authority. This is
+the project's human-in-the-loop boundary: automation prepares; the person decides.
 
-Demo mode ships a realistic sample inbox and a fully local AI assistant, so you can play with the whole triage loop before connecting anything:
+That boundary is deliberate:
+
+- **No autonomous sending.** Replies are saved as Gmail drafts for review.
+- **No invisible filing.** Suggestions wait for explicit approval.
+- **No lock-in.** Your mail and labels remain in Gmail; local app state uses readable
+  JSON and JSONL files.
+- **No black-box training requirement.** An editable [`LABEL_GUIDE.md`](LABEL_GUIDE.md)
+  explains your taxonomy to the model, while past decisions improve context.
+
+The result is less inbox friction, not less control.
+
+## What a triage session looks like
+
+1. The app opens the newest message in the selected queue.
+2. AI recommends an action and explains the recommendation.
+3. You accept it, choose a numbered label, archive, snooze, skip, or discuss the
+   message.
+4. When a reply is needed, the assistant prepares a draft that you can edit before
+   saving it to Gmail.
+5. The next message appears immediately. Recent decisions remain undoable.
+
+A first-run guide explains these controls inside the app. Reopen it at any time with
+the **Guide** button in the header; press `?` for the shortcut reference.
+
+## Highlights
+
+- **Label-first filing:** applying a label marks the message read and removes it from
+  the inbox in one Gmail API operation; hold `Shift` to preserve its unread state.
+- **Concrete AI suggestions:** the model recommends an action and an exact Gmail
+  label using an editable taxonomy in [`LABEL_GUIDE.md`](LABEL_GUIDE.md).
+- **Fast keyboard workflow:** numbered Gmail labels map directly to keys `1` through
+  `9`; use `Shift+1` through `Shift+9` to file while keeping unread.
+- **Two queue modes:** focus on unread Primary mail, or switch to **All inbox** to
+  work through read and unread messages from newest to oldest.
+- **Safe drafting:** discuss a message with Ollama, OpenAI, or Claude, edit the
+  proposed reply, and save it as a Gmail draft. The app never sends it.
+- **Local memory and analytics:** action history, sender patterns, rules, streaks,
+  snoozes, settings, and an append-only audit log live in local JSON/JSONL files.
+- **Reversible decisions:** undo restores the inbox and the message's original
+  read/unread state.
+- **Zero-credential demo:** a seeded inbox and deterministic local assistant exercise
+  the complete UI without Gmail or an AI key.
+- **Guided first run:** a six-step in-app tour introduces the workflow and remains
+  available from the header whenever someone needs a refresher.
+
+## Try it safely in demo mode
+
+Demo mode needs no Gmail account, OAuth credential, or AI key. It provides a sample
+inbox and local deterministic AI responses, so this is the best way to understand the
+workflow before granting Gmail access.
+
+### Requirements
+
+- Python 3.11 or newer
+- Git
+- A current desktop browser
+
+Node.js is not required to run the app.
+
+### 1. Download and create an environment
 
 ```bash
-git clone https://github.com/your-username/email-triage.git
-cd email-triage
-python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\activate
-pip install -r requirements.txt
-cd backend && DEMO_MODE=1 uvicorn main:app --port 8080
+git clone https://github.com/seb-krols/email_triage.git
+cd email_triage
+python -m venv .venv
 ```
 
-Open [http://localhost:8080](http://localhost:8080). You'll get a seeded inbox, populated analytics, sender-reputation hints, and keyless AI drafts — nothing leaves your machine. Hit **Reset demo** any time to start over. When you're ready for real email, follow [Quick Start](#quick-start) below; demo mode turns itself off automatically once you authenticate.
+### 2. Activate it and install dependencies
+
+Linux or macOS:
+
+```bash
+source .venv/bin/activate
+pip install -r requirements.txt
+```
+
+Windows PowerShell:
+
+```powershell
+.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+```
+
+### 3. Start the app
+
+```bash
+# Linux / macOS
+./run.sh
+```
+
+```powershell
+# Windows
+.\run.bat
+```
+
+Open [http://localhost:8080](http://localhost:8080). With no OAuth token present,
+Email Triage starts in demo mode automatically. Use **Reset demo** whenever you want
+to restore the sample inbox.
 
 ## Screenshots
 
-| Triage card with reputation hints | Discuss & draft (keyless in demo) |
-|---|---|
-| ![Triage](docs/screenshots/triage.png) | ![Discuss and draft](docs/screenshots/discuss.png) |
+| Triage and AI recommendation | Discuss and draft |
+| --- | --- |
+| ![Triage view](docs/screenshots/triage.png) | ![Discuss and draft view](docs/screenshots/discuss.png) |
 
-| Analytics dashboard | Settings |
-|---|---|
-| ![Analytics](docs/screenshots/analytics.png) | ![Settings](docs/screenshots/settings.png) |
+| Analytics | Settings |
+| --- | --- |
+| ![Analytics dashboard](docs/screenshots/analytics.png) | ![Settings view](docs/screenshots/settings.png) |
 
-Light theme too:
+## Connect your Gmail account
 
-![Light theme](docs/screenshots/triage-light.png)
+Complete the demo first, then use these steps to switch the same local installation
+to your inbox. Google requires your own OAuth client because the project does not run
+a hosted service or collect user credentials.
 
-## Features
+### 1. Create Google credentials
 
-**Core triage**
-- One-at-a-time email cards with keyboard shortcuts (A/R/L/Z/S/D)
-- Archive, mark read, label, snooze, skip, or discuss with AI
-- Gmail draft creation -- AI-drafted replies save directly as drafts
-- Email snooze with configurable defer times (1h, 3h, tomorrow, next week)
+1. Create a project in the [Google Cloud Console](https://console.cloud.google.com/).
+2. Enable the **Gmail API**.
+3. Configure the OAuth consent screen. For a personal installation, **External** in
+   testing mode is sufficient; add the Gmail account you will triage as a test user.
+4. Create an OAuth client ID for a **Desktop app**.
+5. Download the credential file as `backend/client_secret.json`.
 
-**AI assistant**
-- Three backends: Ollama (local/private), OpenAI, or Claude
-- Smart reply suggestions based on email content patterns
-- RAG-powered context: past email interactions inform AI suggestions
-- Customizable AI personas (Default, Professional, Casual, Terse, or create your own)
+The expected path is:
 
-**Automation**
-- Email rules engine: auto-triage based on sender, subject, or body patterns
-- Sender reputation scoring: auto-suggest actions based on past behavior
-- Rule match and reputation banners shown on each email card
-
-**Insights**
-- Triage analytics dashboard: daily volume sparkline, action distribution, top senders
-- Daily streak tracking with best-streak record
-- Per-sender action history
-
-**Customization**
-- Dark and light themes
-- Settings page to toggle every feature on/off
-- Default model and AI persona selection
-- All data stored locally in simple JSON files
-
-**Demo mode**
-- Built-in sample inbox + seeded analytics/reputation — runs with zero setup
-- Keyless local AI for summaries and drafts (no API key needed)
-- One-click **Reset demo** to restore the sample state
-- Auto-disables once you connect a real Gmail account
-
-## Quick Start
-
-### 1. Clone and install
-
-```bash
-git clone https://github.com/your-username/email-triage.git
-cd email-triage
-python -m venv .venv
-source .venv/bin/activate   # Windows: .venv\Scripts\activate
-pip install -r requirements.txt
+```text
+email_triage/
+└── backend/
+    └── client_secret.json
 ```
 
-### 2. Configure
+### 2. Authenticate
+
+With the virtual environment active, run this from the repository root:
+
+```bash
+cd backend
+python setup_auth.py
+```
+
+Choose the test account and approve the requested Gmail permissions. The browser-based
+OAuth flow writes `backend/token.json`; the launcher will detect it and start in live
+Gmail mode from then on.
+
+Both credential files are ignored by Git and must be treated like passwords. Never
+attach them to an issue, commit, screenshot, or release archive.
+
+### 3. Configure an AI backend
+
+The triage controls work without a cloud AI provider. To receive AI recommendations
+and draft help against your real inbox, copy `.env.example` to `.env` and configure
+one provider:
 
 ```bash
 cp .env.example .env
-# Edit .env with your API keys
 ```
 
-### 3. Google Cloud setup
-
-1. Go to [Google Cloud Console](https://console.cloud.google.com/)
-2. Create a project and enable the **Gmail API**
-3. OAuth consent screen: set to External, add your Gmail as a test user
-4. Credentials: Create an **OAuth client ID** for **Desktop app**
-5. Download the JSON and save it as `backend/client_secret.json`
-
-### 4. Authenticate
-
-```bash
-cd backend
-python3 setup_auth.py
+```powershell
+# Windows PowerShell
+Copy-Item .env.example .env
 ```
 
-This opens your browser for Gmail permissions and saves `token.json`.
-(Must be run from `backend/` — the client-secret path is relative.)
+| Backend | Configuration | Notes |
+| --- | --- | --- |
+| Ollama | `OLLAMA_HOST`, `OLLAMA_DEFAULT_MODEL` | Local inference; install [Ollama](https://ollama.com/) and pull the configured model |
+| OpenAI | `OPENAI_API_KEY`, `OPENAI_DEFAULT_MODEL` | Cloud inference |
+| Claude | `ANTHROPIC_API_KEY`, `CLAUDE_DEFAULT_MODEL` | Cloud inference |
 
-> **If your token later expires** (Google expires refresh tokens after 7 days
-> while the OAuth app is in "Testing" status), you don't need the CLI: the app
-> shows a **"Reconnect Gmail"** button that reruns the browser sign-in in place.
-> To stop the 7-day expiry, set the OAuth consent screen to **In production**.
+The UI checks provider availability and disables choices that are not configured.
+When a cloud provider is selected, the relevant email content is sent to that
+provider for the requested recommendation or discussion.
 
-> **Security note:** `backend/client_secret.json` and `backend/token.json` are
-> secrets and are gitignored — never commit them. The token grants
-> **`gmail.modify`** (read, archive, label, mark read, create drafts) on your
-> account, so treat `token.json` like a password. Anyone with the file can act
-> on your inbox. To revoke, delete `token.json` and remove the app's access at
-> [myaccount.google.com/permissions](https://myaccount.google.com/permissions).
-> The local API has **no auth** and binds to localhost only — don't expose it.
+### 4. Explain your labels to the assistant
 
-### 5. Run
+Email Triage reads your Gmail labels automatically. Number top-level labels `1 -` to
+`9 -` to make them available as matching keyboard shortcuts, then edit
+[`LABEL_GUIDE.md`](LABEL_GUIDE.md) so each label has a short, unambiguous purpose.
+Those descriptions are included in the AI classification context.
 
-```bash
-# From the project root:
-./run.sh        # Linux/macOS
-run.bat         # Windows
-```
+### 5. Start your normal workflow
 
-Or manually:
+Return to the repository root and use `./run.sh` or `.\run.bat`. The default queue
+shows unread Primary mail. Enable **All inbox** to include read messages and other
+inbox categories, newest first.
 
-```bash
-cd backend
-uvicorn main:app --reload --port 8080
-```
-
-Open [http://localhost:8080](http://localhost:8080)
-
-## Keyboard Shortcuts
+## Keyboard shortcuts
 
 | Key | Action |
-|-----|--------|
-| `A` | Archive |
+| --- | --- |
+| `1`–`9` | File using the matching numbered Gmail label |
+| `Shift` + label | File and archive while preserving the message's unread state |
+| `Enter` | Accept the current AI suggestion |
+| `A` | Archive without adding a label |
 | `R` | Mark read |
-| `L` | Open label picker |
+| `L` | Search all Gmail labels |
 | `Z` | Snooze |
-| `S` | Skip |
-| `D` | Open discuss & draft |
-| `Esc` | Close modal/panel |
+| `S` | Skip for this session |
+| `D` | Discuss and draft |
+| `U` | Undo the latest action |
+| `?` | Show shortcut help |
+| `Esc` | Close the active panel or dialog |
 
-## AI Backends
+## How it works
 
-| Backend | Setup | Best for |
-|---------|-------|----------|
-| **Ollama** | Install [Ollama](https://ollama.ai), pull a model | Privacy, offline use |
-| **OpenAI** | Set `OPENAI_API_KEY` in `.env` | Quality, speed |
-| **Claude** | Set `ANTHROPIC_API_KEY` in `.env` | Nuanced writing |
-
-## Project Structure
-
+```text
+Browser UI
+   │
+   ▼
+FastAPI application ───── Gmail API
+   │                        labels, messages, drafts
+   ├── AI router ───────── Ollama / OpenAI / Claude
+   │
+   └── local data/ ─────── history, audit log, rules, settings, snoozes
 ```
-email-triage/
-  backend/
-    main.py              # FastAPI server and routes
-    config.py             # Environment config
-    gmail_client.py       # Gmail API wrapper
-    ai_router.py          # AI backend dispatcher
-    openai_client.py      # OpenAI integration
-    claude_client.py      # Anthropic Claude integration
-    ollama_client.py      # Ollama (local) integration
-    auth.py               # Google OAuth flow
-    session_state.py      # In-memory session tracking
-    email_history.py      # Local email history + RAG search
-    smart_replies.py      # Pattern-based reply suggestions
-    snooze.py             # Email snooze manager
-    settings.py           # Persistent settings manager
-    analytics.py          # Triage analytics engine
-    sender_reputation.py  # Sender reputation scoring
-    rules_engine.py       # Email auto-triage rules
-    streaks.py            # Daily streak tracking
-    personas.py           # AI persona management
-    demo_data.py          # Sample inbox + seed data + keyless AI (demo mode)
-    setup_auth.py         # One-time auth setup script
-  frontend/
-    index.html            # Single-page app
-    app.js                # Frontend logic (triage, analytics, settings views)
-    style.css             # Dark + light theme styles
-  docs/
-    screenshots/          # README screenshots
-  data/                   # Local storage (gitignored)
-    email_history.jsonl   # Triage history for RAG
-    settings.json         # User preferences
-    rules.json            # Email rules
-    snoozed.json          # Snoozed emails
-    streaks.json          # Streak data
-    personas.json         # Custom AI personas
-  .env.example            # Environment template
-  requirements.txt        # Python dependencies
-  run.sh / run.bat        # Startup scripts
+
+The frontend is a small dependency-free JavaScript application served by FastAPI.
+The backend uses the Gmail API for message mutations and routes AI requests through a
+single provider abstraction. Similar past decisions and the user-maintained label
+guide are supplied as context for recommendations.
+
+## Local data and privacy
+
+- Gmail OAuth credentials, `.env`, and the entire `data/` directory are ignored by
+  Git.
+- Ollama keeps model inference local. When OpenAI or Claude is selected, relevant
+  email content is sent to that provider for the requested suggestion or discussion.
+- The API has no application-level authentication because it is designed for one
+  user on localhost. Do not expose port `8080` to a public network.
+- The OAuth token can modify mail and create drafts. Revoke it from your
+  [Google Account permissions](https://myaccount.google.com/permissions) if it is
+  ever exposed.
+
+See [SECURITY.md](SECURITY.md) for the complete disclosure and reporting policy.
+
+## Common setup problems
+
+### The app starts in demo mode after I configured Gmail
+
+Confirm that `backend/token.json` exists. If only `client_secret.json` is present,
+run `python setup_auth.py` from the `backend` directory and finish the browser flow.
+
+### Google says the app is not verified or access is blocked
+
+Confirm that the account you selected is listed as a test user on the OAuth consent
+screen. Personal testing-mode apps do not need public verification for listed users.
+
+### An AI provider is disabled in the header
+
+Check its value in `.env`, restart the app, and—for Ollama—confirm the local Ollama
+service is running and the configured model has been pulled. Demo mode deliberately
+uses its own keyless assistant.
+
+### Port 8080 is already in use
+
+Stop the other process using that port, then rerun the launcher. The frontend and API
+are served together, so only one local server is required.
+
+### I want to reconnect or revoke Gmail access
+
+Delete `backend/token.json` and authenticate again. To revoke the grant completely,
+remove Email Triage from your [Google Account permissions](https://myaccount.google.com/permissions).
+
+## Repository structure
+
+```text
+email_triage/
+├── backend/                 FastAPI routes, Gmail integration, AI routing
+├── frontend/                Dependency-free HTML, CSS, and JavaScript UI
+├── tests/                   Unit tests for deterministic application logic
+├── docs/
+│   ├── product.md           Product goals and design principles
+│   └── screenshots/         README and release screenshots
+├── LABEL_GUIDE.md           Editable Gmail label taxonomy for AI context
+├── CHANGELOG.md             User-facing release history
+├── requirements.txt         Runtime dependencies
+├── requirements-dev.txt     Test and development dependencies
+├── run.bat                  Windows launcher
+└── run.sh                   Linux/macOS launcher
 ```
+
+Runtime state is created under `data/` and is intentionally not part of the
+repository.
+
+## Development
+
+```bash
+pip install -r requirements.txt -r requirements-dev.txt
+pytest
+python -m compileall -q backend
+node --check frontend/app.js
+```
+
+The GitHub Actions workflow runs the same checks on Python 3.11 and 3.12.
+
+Contributions are welcome; see [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## Project and attribution
+
+Email Triage is an independent open-source project created and maintained by
+[seb-krols](https://github.com/seb-krols). If the workflow helps you, a GitHub star,
+bug report, or focused contribution helps other people discover and trust the project.
 
 ## License
 
-MIT
+Released under the [MIT License](LICENSE).

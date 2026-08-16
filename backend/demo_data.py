@@ -36,9 +36,16 @@ SEED_RULES = [
 
 LABELS = [
     {"id": "INBOX", "name": "INBOX"},
-    {"id": "Label_Finance", "name": "Finance"},
-    {"id": "Label_Recruiting", "name": "Recruiting"},
-    {"id": "Label_ReadLater", "name": "Read Later"},
+    {"id": "Label_NeedAction", "name": "1 - Need action RN"},
+    {"id": "Label_Appointments", "name": "2 - Appointments"},
+    {"id": "Label_Important", "name": "3 - Important history"},
+    {"id": "Label_Recruiting", "name": "4 - Career and jobs"},
+    {"id": "Label_Finance", "name": "5 - Money and bills"},
+    {"id": "Label_School", "name": "6 - School and courses"},
+    {"id": "Label_Hobby", "name": "7 - Hobby stuff"},
+    {"id": "Label_ReadLater", "name": "7 - Hobby stuff/Read later"},
+    {"id": "Label_Security", "name": "8 - Security"},
+    {"id": "Label_Random", "name": "9 - Random + orders"},
     {"id": "Label_Customers", "name": "Customers"},
     {"id": "Label_Investors", "name": "Investors"},
 ]
@@ -434,7 +441,15 @@ def demo_reply(messages: list[dict]) -> str:
 
 def _demo_suggest(user_msg: str) -> str:
     """Deterministic triage suggestion as JSON, mirroring _summary_for's heuristics."""
-    text = user_msg.lower()
+    # The live prompt also contains the label guide. Classify only the email
+    # section so words such as "invoice" inside a label description do not make
+    # every demo message look like a financial record.
+    text = user_msg.split("--- End email ---", 1)[0].lower()
+    if any(w in text for w in ("receipt", "invoice", "charged", "$")):
+        return json.dumps({
+            "action": "label", "label_id": "Label_Finance", "label_name": "Finance",
+            "reason": "Payment record belongs in Finance",
+        })
     if any(w in text for w in ("unsubscribe", "newsletter", "issue #")):
         action, reason = "archive", "Newsletter — informational, no action needed"
     elif any(w in text for w in ("receipt", "invoice", "charged", "$")):

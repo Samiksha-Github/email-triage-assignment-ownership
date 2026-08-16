@@ -14,6 +14,7 @@ from pathlib import Path
 
 import atomicio
 from sender_reputation import _extract_email, _extract_domain
+from config import DEMO_MODE
 
 DATA_DIR = Path(__file__).parent.parent / "data"
 RULES_FILE = DATA_DIR / "rules.json"
@@ -38,7 +39,7 @@ def _save_rules(rules: list[dict]):
 
 
 def get_rules() -> list[dict]:
-    return _load_rules()
+    return [r for r in _load_rules() if DEMO_MODE or not r.get("__demo_seed__")]
 
 
 def add_rule(rule: dict) -> dict:
@@ -83,7 +84,7 @@ def evaluate(email: dict) -> dict | None:
 
     Returns the first matching rule's action, or None if no match.
     """
-    rules = _load_rules()
+    rules = get_rules()
     sender = email.get("sender", "").lower()
     subject = email.get("subject", "").lower()
     body = email.get("body", email.get("snippet", "")).lower()

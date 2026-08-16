@@ -12,6 +12,45 @@ let undoStack = []; // last (max 2) reversible actions, newest last
 let prefetch = null; // { data, suggestion: Promise } warmed-up next email, 1 ahead
 let prefetchToken = 0; // bumped whenever the card changes; discards stale in-flight prefetches
 let aiHealth = null; // { ollama, openai, claude } — which backends are configured/usable
+let includeRead = false;
+let queueLoadToken = 0;
+let tourStep = 0;
+let tourTarget = null;
+let tourReturnFocus = null;
+
+const TOUR_STORAGE_KEY = "email-triage-onboarding-v1";
+const TOUR_STEPS = [
+  {
+    title: "You stay in charge",
+    copy: "Email Triage removes the repetitive work without taking control away from you. It shows one message, prepares a recommendation, and waits for your decision.",
+    selector: null,
+  },
+  {
+    title: "AI suggests; you approve",
+    copy: "The assistant recommends a concrete action or Gmail label and explains why. Press Enter to accept it, or choose any other action yourself.",
+    selector: "#ai-suggestion",
+  },
+  {
+    title: "File mail where you can find it",
+    copy: "Choose a numbered label to file the message and clear it from the inbox. Hold Shift while choosing a label when the message should stay unread.",
+    selector: ".label-workbench",
+  },
+  {
+    title: "Every decision remains yours",
+    copy: "Archive, mark read, snooze, skip, or open a discussion. Recent filing decisions can be undone, including the original read or unread state.",
+    selector: ".actions",
+  },
+  {
+    title: "Start from a useful draft",
+    copy: "Discuss the email with your selected AI provider, refine the proposed reply, then save it to Gmail as a draft. The app never sends email for you.",
+    selector: ".btn-discuss",
+  },
+  {
+    title: "Make the workspace yours",
+    copy: "Use All inbox to include read mail, choose an AI provider, and open Analytics or Settings from the header. Press ? for shortcuts or reopen this Guide at any time.",
+    selector: "header",
+  },
+];
 
 // ── Debug log ──────────────────────────────────────────────────────────────
 
@@ -58,6 +97,7 @@ async function init() {
   labels = await fetchLabels(); // must resolve before the first card so badges/labels render names, not raw IDs
   await Promise.all([loadNextCard(), loadStats(), loadSnoozedCount()]);
   updateNavHighlight();
+  window.setTimeout(maybeStartTour, 250);
 }
 
 async function fetchLabels() {
@@ -120,12 +160,132 @@ function updateModelAvailability() {
 function updateQueueCount(n) {
   const el = document.getElementById("queue-count");
   if (!el) return;
-  el.textContent = (n != null && n > 0) ? `${n} left` : "";
+  el.textContent = (n != null && n > 0) ? `${n} ${includeRead ? "in inbox" : "left"}` : "";
+  el.title = includeRead ? "Inbox messages remaining (includes read)" : "Unread primary messages remaining";
+}
+
+function setIncludeRead(enabled) {
+  includeRead = !!enabled;
+  const control = document.getElementById("include-read-toggle");
+  if (control) control.checked = includeRead;
+  document.body.classList.toggle("include-read-mode", includeRead);
+  prefetch = null;
+  prefetchToken++;
+  toast(includeRead ? "All inbox mode: newest messages first" : "Unread mode: primary inbox only");
+  loadNextCard();
 }
 
 function toggleHelp() {
   const el = document.getElementById("help-overlay");
   el.style.display = el.style.display === "none" ? "flex" : "none";
+}
+
+function tourHasRun() {
+  try { return localStorage.getItem(TOUR_STORAGE_KEY) === "done"; }
+  catch { return false; }
+}
+
+function markTourComplete() {
+  try { localStorage.setItem(TOUR_STORAGE_KEY, "done"); }
+  catch {}
+}
+
+function isTourOpen() {
+  return document.getElementById("onboarding-tour").style.display !== "none";
+}
+
+function maybeStartTour() {
+  if (!tourHasRun()) startTour();
+}
+
+async function startTour() {
+  tourReturnFocus = document.activeElement;
+  if (currentView !== "triage") await loadNextCard();
+  tourStep = 0;
+  document.getElementById("onboarding-tour").style.display = "block";
+  document.body.classList.add("tour-open");
+  renderTourStep();
+}
+
+function clearTourTarget() {
+  tourTarget = null;
+}
+
+function closeTour() {
+  clearTourTarget();
+  document.getElementById("onboarding-tour").style.display = "none";
+  document.body.classList.remove("tour-open");
+  markTourComplete();
+  const focusTarget = tourReturnFocus?.isConnected ? tourReturnFocus : document.getElementById("guide-button");
+  focusTarget?.focus();
+  tourReturnFocus = null;
+}
+
+function nextTourStep() {
+  if (tourStep >= TOUR_STEPS.length - 1) { closeTour(); return; }
+  tourStep++;
+  renderTourStep();
+}
+
+function previousTourStep() {
+  if (tourStep === 0) return;
+  tourStep--;
+  renderTourStep();
+}
+
+function positionTourCard() {
+  if (!isTourOpen()) return;
+  const card = document.getElementById("tour-card");
+  const highlight = document.getElementById("tour-highlight");
+  card.classList.toggle("is-centered", !tourTarget);
+  card.style.removeProperty("top");
+  card.style.removeProperty("left");
+  if (!tourTarget) {
+    highlight.classList.add("is-full");
+    ["top", "left", "width", "height"].forEach(prop => highlight.style.removeProperty(prop));
+    return;
+  }
+
+  const rect = tourTarget.getBoundingClientRect();
+  highlight.classList.remove("is-full");
+  highlight.style.top = `${Math.max(6, rect.top - 5)}px`;
+  highlight.style.left = `${Math.max(6, rect.left - 5)}px`;
+  highlight.style.width = `${Math.min(window.innerWidth - 12, rect.width + 10)}px`;
+  highlight.style.height = `${Math.min(window.innerHeight - 12, rect.height + 10)}px`;
+  const cardRect = card.getBoundingClientRect();
+  const gap = 14;
+  const margin = 12;
+  const left = Math.min(
+    window.innerWidth - cardRect.width - margin,
+    Math.max(margin, rect.left + (rect.width - cardRect.width) / 2),
+  );
+  const fitsBelow = rect.bottom + gap + cardRect.height < window.innerHeight - margin;
+  const top = fitsBelow
+    ? rect.bottom + gap
+    : Math.max(margin, rect.top - cardRect.height - gap);
+  card.style.left = `${left}px`;
+  card.style.top = `${top}px`;
+}
+
+function renderTourStep() {
+  clearTourTarget();
+  const step = TOUR_STEPS[tourStep];
+  document.getElementById("tour-title").textContent = step.title;
+  document.getElementById("tour-copy").textContent = step.copy;
+  document.getElementById("tour-count").textContent = `${tourStep + 1} / ${TOUR_STEPS.length}`;
+  document.getElementById("tour-back").disabled = tourStep === 0;
+  document.getElementById("tour-next").textContent = tourStep === TOUR_STEPS.length - 1 ? "Start triaging" : "Next";
+  document.getElementById("tour-progress").innerHTML = TOUR_STEPS
+    .map((_, index) => `<span class="${index === tourStep ? "active" : ""}"></span>`)
+    .join("");
+
+  tourTarget = step.selector ? document.querySelector(step.selector) : null;
+  if (tourTarget) {
+    tourTarget.scrollIntoView({ block: "center", behavior: "smooth" });
+  }
+  positionTourCard();
+  window.setTimeout(positionTourCard, 220);
+  document.getElementById("tour-card").focus({ preventScroll: true });
 }
 
 // ── Snoozed emails ──────────────────────────────────────────────────────────
@@ -181,6 +341,7 @@ async function doWakeNow(id) {
   try {
     await fetch(`${API}/snooze/${id}/wake`, { method: "POST" });
     toast("Woke up — back in the queue");
+    loadStats();
     await loadSnoozedCount();
     openSnoozedView(); // refresh the open list
   } catch (e) {
@@ -231,15 +392,19 @@ function updateNavHighlight() {
 // Fresh fetch from the server (init, view switch, undo, "check again").
 // Discards any prefetch so we never show a stale email here.
 async function loadNextCard() {
+  const loadToken = ++queueLoadToken;
   currentView = "triage";
+  currentMessage = null;
   updateNavHighlight();
   setApp(`<div class="state-loading"><div class="spinner"></div></div>`);
   prefetch = null;
   prefetchToken++; // invalidate any in-flight prefetch from the previous card
   try {
     const data = await fetchMessage(null);
+    if (loadToken !== queueLoadToken) return;
     renderMessageData(data);
   } catch (e) {
+    if (loadToken !== queueLoadToken) return;
     if (e.authRequired) { renderReauth(); return; }
     setApp(`<div class="state-empty"><h2>Connection error</h2><p>${escHtml(e.message)}</p>
       <button class="btn btn-archive" onclick="loadNextCard()">Retry</button></div>`);
@@ -306,9 +471,11 @@ function advanceCard() {
 }
 
 async function fetchMessage(excludeId) {
-  const url = excludeId
-    ? `${API}/messages/next?exclude=${encodeURIComponent(excludeId)}`
-    : `${API}/messages/next`;
+  const params = new URLSearchParams();
+  if (excludeId) params.set("exclude", excludeId);
+  if (includeRead) params.set("include_read", "true");
+  const query = params.toString();
+  const url = `${API}/messages/next${query ? `?${query}` : ""}`;
   const r = await fetch(url);
   if (!r.ok) {
     // don't render a 500/503 as "inbox clear"
@@ -364,16 +531,20 @@ async function prefetchNext(currentId) {
 }
 
 function renderEmpty() {
+  const copy = includeRead
+    ? "No more inbox messages in this session."
+    : "No more unread primary messages. Nice work.";
   setApp(`
     <div class="state-empty">
       <h2>Inbox clear</h2>
-      <p>No more unread messages. Nice work.</p>
+      <p>${copy}</p>
       <button class="btn btn-archive" onclick="loadNextCard()">Check again</button>
     </div>
   `);
 }
 
 function renderCard(msg, ruleMatch, senderSuggestion) {
+  const isUnread = (msg.label_ids || []).includes("UNREAD");
   const labelBadges = (msg.label_ids || [])
     .filter(id => !["UNREAD","INBOX","CATEGORY_PERSONAL","CATEGORY_UPDATES","CATEGORY_PROMOTIONS","CATEGORY_FORUMS","CATEGORY_SOCIAL"].includes(id))
     .map(id => {
@@ -413,14 +584,21 @@ function renderCard(msg, ruleMatch, senderSuggestion) {
         <div class="card-subject">${escHtml(msg.subject)}</div>
         <div class="card-sender">${escHtml(msg.sender)}</div>
         <div class="card-date">${escHtml(msg.date)}</div>
+        ${includeRead ? `<span class="read-state ${isUnread ? "unread" : "read"}">${isUnread ? "Unread" : "Read"}</span>` : ""}
         ${labelBadges ? `<div class="card-labels">${labelBadges}</div>` : ""}
       </div>
       ${bodyContent}
     </div>
+    <section class="label-workbench" aria-label="File this email">
+      <div class="label-workbench-head">
+        <div><strong>File &amp; clear inbox</strong><span>Marks read by default. Hold <b>Shift</b> while choosing to keep unread.</span></div>
+        <button class="label-more" onclick="openLabelModal()">All labels <span class="kbd">L</span></button>
+      </div>
+      <div id="quick-labels" class="quick-labels">${quickLabelsHtml()}</div>
+    </section>
     <div class="actions">
-      <button class="btn btn-archive" onclick="doArchive()">Archive<span class="kbd">A</span></button>
+      <button class="btn btn-archive" onclick="doArchive()">Archive only<span class="kbd">A</span></button>
       <button class="btn btn-read"    onclick="doMarkRead()">Mark Read<span class="kbd">R</span></button>
-      <button class="btn btn-label"   onclick="openLabelModal()">Label<span class="kbd">L</span></button>
       <button class="btn btn-snooze"  onclick="openSnoozeMenu()">Snooze<span class="kbd">Z</span></button>
       <button class="btn btn-skip"    onclick="doSkip()">Skip<span class="kbd">S</span></button>
       <button class="btn btn-discuss" onclick="openDiscuss()">Discuss &amp; Draft<span class="kbd">D</span></button>
@@ -429,11 +607,11 @@ function renderCard(msg, ruleMatch, senderSuggestion) {
   `);
 }
 
-function applyRuleAction(action) {
+function applyRuleAction(action, keepUnread = false) {
   if (action === "archive") doArchive();
   else if (action === "mark-read") doMarkRead();
   else if (action === "skip") doSkip();
-  else if (action.startsWith("label:")) doLabel(action.replace("label:", ""));
+  else if (action.startsWith("label:")) doLabel(action.replace("label:", ""), "rule", keepUnread);
   else if (action.startsWith("snooze:")) doSnooze(parseInt(action.split(":")[1]) || 3);
   // Bare verb from sender-reputation (specific label/duration unknown) -> let user pick.
   else if (action === "label") openLabelModal();
@@ -488,7 +666,9 @@ function showSuggestionHint(text) {
 function renderSuggestion(s) {
   const el = document.getElementById("ai-suggestion");
   if (!el) return;
-  const label = ACTION_LABELS[s.action] || s.action;
+  const label = s.action === "label" && s.label_name
+    ? `File in ${s.label_name}`
+    : (ACTION_LABELS[s.action] || s.action);
   el.className = "ai-suggestion";
   el.innerHTML = `
     <div class="ai-text">
@@ -496,13 +676,18 @@ function renderSuggestion(s) {
       Suggested: <strong>${escHtml(label)}</strong>
       ${s.reason ? `<span class="ai-reason">— ${escHtml(s.reason)}</span>` : ""}
     </div>
-    <button class="ai-apply" onclick="applySuggestion()">Apply <span class="kbd">Enter</span></button>
+    <button class="ai-apply" onclick="applySuggestion(event.shiftKey)">Apply <span class="kbd">Enter</span></button>
   `;
+  if (s.action === "label") renderQuickLabels(s.label_id);
 }
 
-function applySuggestion() {
+function applySuggestion(keepUnread = false) {
   if (!currentSuggestion) return;
-  applyRuleAction(currentSuggestion.action);
+  if (currentSuggestion.action === "label" && currentSuggestion.label_id) {
+    doLabel(currentSuggestion.label_id, "ai", keepUnread);
+  } else {
+    applyRuleAction(currentSuggestion.action, keepUnread);
+  }
 }
 
 // ── Model selector ─────────────────────────────────────────────────────────
@@ -545,11 +730,15 @@ async function doUndo(id, action) {
     const r = await fetch(`${API}/messages/${id}/undo`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action }),
+      body: JSON.stringify({
+        action,
+        was_unread: entry?.msg?.label_ids?.includes("UNREAD") ?? true,
+      }),
     });
     if (!r.ok) throw new Error(await errText(r));
     undoStack = undoStack.filter(u => !(u.id === id && u.action === action));
     renderUndoBar();
+    loadStats();
     prefetch = null; // undo re-queues an email; re-evaluate what's next
     if (action.startsWith("snooze:")) loadSnoozedCount();
     toast("Undone — showing it again");
@@ -569,6 +758,13 @@ document.addEventListener("keydown", (e) => {
   if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
   if (e.ctrlKey || e.metaKey || e.altKey) return;
 
+  if (isTourOpen()) {
+    if (e.key === "Escape") { e.preventDefault(); closeTour(); }
+    else if (e.key === "ArrowRight") { e.preventDefault(); nextTourStep(); }
+    else if (e.key === "ArrowLeft") { e.preventDefault(); previousTourStep(); }
+    return;
+  }
+
   // Help overlay is available from any view.
   if (e.key === "?") { e.preventDefault(); toggleHelp(); return; }
 
@@ -585,10 +781,22 @@ document.addEventListener("keydown", (e) => {
   if (modalOpen || helpOpen) return;
   if (currentView !== "triage" || !currentMessage) return;
 
+  // KeyboardEvent.key becomes punctuation for shifted number-row keys (for
+  // example Shift+1 is "!"). Use code so 1–9 and Shift+1–9 share one path.
+  const digit = e.code.match(/^(?:Digit|Numpad)([1-9])$/)?.[1];
+  if (digit) {
+    const quick = document.querySelector(`#quick-labels .quick-label[data-shortcut="${digit}"]`);
+    if (quick) {
+      e.preventDefault();
+      doLabel(quick.dataset.arg, "quick", e.shiftKey);
+    }
+    return;
+  }
+
   switch (e.key.toLowerCase()) {
     // Enter (not Space) applies the AI suggestion — Space is left for scrolling
     // long emails, so it can't accidentally archive.
-    case "enter": e.preventDefault(); applySuggestion(); break;
+    case "enter": e.preventDefault(); applySuggestion(e.shiftKey); break;
     case "a": e.preventDefault(); doArchive(); break;
     case "r": e.preventDefault(); doMarkRead(); break;
     case "l": e.preventDefault(); openLabelModal(); break;
@@ -625,12 +833,17 @@ async function doSkip() {
   advanceCard();
 }
 
-async function doLabel(labelId) {
+async function doLabel(labelId, source = "manual", keepUnread = false) {
   closeModal();
   const id = currentMessage.id;
-  await action(`/messages/${id}/label`, { label_id: labelId });
+  const result = await action(`/messages/${id}/label`, {
+    label_id: labelId,
+    archive: true,
+    mark_read: !keepUnread,
+    source,
+  });
   pushUndo(id, `label:${labelId}`, currentMessage);
-  toast("Label applied");
+  toast(`Filed in ${result.label?.name || "label"}, archived, and ${result.marked_read ? "marked read" : "kept unread"}`);
   advanceCard();
 }
 
@@ -643,7 +856,9 @@ async function action(path, body) {
       body: JSON.stringify(body),
     });
     if (!r.ok) throw new Error(await errText(r));
-    return await r.json();
+    const result = await r.json();
+    loadStats();
+    return result;
   } finally {
     disableButtons(false);
   }
@@ -670,13 +885,71 @@ function closeModal() {
   _modalReturnFocus = null;
 }
 
+function userLabels() {
+  return labels.filter(l => !["INBOX", "SENT", "TRASH", "SPAM"].includes(l.id));
+}
+
+function labelLeaf(name) {
+  const parts = String(name).split("/");
+  return parts[parts.length - 1];
+}
+
+function labelShortcut(label) {
+  if (label.name.includes("/")) return null;
+  const match = label.name.match(/^\s*([1-9])\s*-\s*/);
+  return match ? Number(match[1]) : null;
+}
+
+function quickLabelName(label) {
+  return labelLeaf(label.name).replace(/^\s*[1-9]\s*-\s*/, "");
+}
+
+function preferredQuickLabels(suggestedId = null) {
+  return userLabels()
+    .filter(label => labelShortcut(label) !== null)
+    .sort((a, b) => labelShortcut(a) - labelShortcut(b));
+}
+
+function quickLabelsHtml(suggestedId = null) {
+  return preferredQuickLabels(suggestedId).map(label => {
+    const shortcut = labelShortcut(label);
+    return `
+    <button class="quick-label ${label.id === suggestedId ? "suggested" : ""}"
+      data-act="quick-label" data-arg="${escAttr(label.id)}" data-shortcut="${shortcut}" title="${escAttr((label.description || label.name) + " — hold Shift to keep unread")}">
+      <span class="label-mark"></span>${escHtml(quickLabelName(label))}${label.id === suggestedId ? '<span class="quick-ai">AI</span>' : ""}<span class="kbd">${shortcut}</span>
+    </button>`;
+  }).join("");
+}
+
+function renderQuickLabels(suggestedId = null) {
+  const el = document.getElementById("quick-labels");
+  if (el) el.innerHTML = quickLabelsHtml(suggestedId);
+}
+
+function renderLabelPicker(query = "") {
+  const list = document.getElementById("label-results") || document.getElementById("label-list");
+  const needle = query.trim().toLowerCase();
+  const matches = userLabels().filter(l => `${l.name} ${l.description || ""}`.toLowerCase().includes(needle));
+  list.innerHTML = matches.map(l => {
+    const depth = (l.name.match(/\//g) || []).length;
+    return `<div class="label-item" style="--label-depth:${depth}" role="option" tabindex="0" data-act="label" data-arg="${escAttr(l.id)}" title="Hold Shift while choosing to keep unread">
+      <span class="label-item-name">${escHtml(labelLeaf(l.name))}</span>
+      ${l.description ? `<span class="label-item-desc">${escHtml(l.description)}</span>` : ""}
+    </div>`;
+  }).join("") || '<div class="label-empty">No matching labels</div>';
+}
+
+function filterLabelPicker(value) {
+  renderLabelPicker(value);
+}
+
 function openLabelModal() {
   const list = document.getElementById("label-list");
-  list.innerHTML = labels
-    .filter(l => !["INBOX","SENT","TRASH","SPAM"].includes(l.id))
-    .map(l => `<div class="label-item" role="option" tabindex="0" data-act="label" data-arg="${escAttr(l.id)}">${escHtml(l.name)}</div>`)
-    .join("");
-  showModal("Apply label");
+  list.innerHTML = `<input class="label-search" type="search" placeholder="Search labels" aria-label="Search labels" oninput="filterLabelPicker(this.value)"><div id="label-results"></div>`;
+  renderLabelPicker();
+  showModal("File under label · Shift keeps unread");
+  const search = document.querySelector(".label-search");
+  if (search) search.focus();
 }
 
 // ── Snooze menu ───────────────────────────────────────────────────────────
@@ -883,6 +1156,7 @@ async function saveDraft() {
     });
     if (!r.ok) throw new Error(await errText(r));
     toast("Draft saved to Gmail");
+    loadStats();
   } catch (e) {
     toast(`Failed: ${e.message}`);
   }
@@ -959,7 +1233,9 @@ async function renderAnalytics() {
         <div class="analytics-card">
           <h3>Overview</h3>
           <div class="stat-row"><span>Total triaged</span><strong>${data.total}</strong></div>
+          <div class="stat-row"><span>Durable actions logged</span><strong>${data.audit?.total_actions ?? data.total}</strong></div>
           <div class="stat-row"><span>Avg per active day</span><strong>${data.avg_per_day}</strong></div>
+          <div class="analytics-path">Stored locally in data/action_log.jsonl</div>
         </div>
         ${streakHtml}
         <div class="analytics-card full-width">
@@ -1357,7 +1633,7 @@ async function loadStats() {
     const stats = await r.json();
     const el = document.getElementById("status-text");
     if (el && stats.total > 0) {
-      let text = `${stats.total} triaged`;
+      let text = `${stats.total} triaged · ${stats.audit?.total_events ?? stats.total} events logged`;
       // Streak now comes folded into /history/stats — no second request.
       if (featureEnabled("streaks") && stats.streak?.current_streak > 0) {
         text += ` · ${stats.streak.current_streak}d streak`;
@@ -1387,15 +1663,28 @@ document.getElementById("help-overlay").addEventListener("click", e => {
   if (e.target === e.currentTarget) toggleHelp();
 });
 
+document.getElementById("onboarding-tour").addEventListener("keydown", e => {
+  if (e.key !== "Tab") return;
+  const items = [...e.currentTarget.querySelectorAll("button:not(:disabled), [tabindex='0']")];
+  if (!items.length) return;
+  const first = items[0], last = items[items.length - 1];
+  if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+  else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+});
+
+window.addEventListener("resize", positionTourCard);
+window.addEventListener("scroll", positionTourCard, { passive: true });
+
 // Event delegation for dynamically-rendered controls that carry data.
 // Using data-* + dataset (never interpolated JS strings) avoids the XSS/quoting
 // bugs of inline onclick handlers.
-function handleDataAction(el) {
+function handleDataAction(el, event = null) {
   const { act, arg, id } = el.dataset;
   switch (act) {
-    case "rule-action": applyRuleAction(arg); break;
+    case "rule-action": applyRuleAction(arg, !!event?.shiftKey); break;
     case "dismiss": el.closest(".suggestion-banner")?.remove(); break;
-    case "label": doLabel(arg); break;
+    case "label": doLabel(arg, "manual", !!event?.shiftKey); break;
+    case "quick-label": doLabel(arg, "quick", !!event?.shiftKey); break;
     case "snooze": doSnooze(parseInt(arg, 10)); break;
     case "undo": doUndo(id, arg); break;
     case "wake": doWakeNow(id); break;
@@ -1409,13 +1698,13 @@ function undoNewest() {
 
 document.addEventListener("click", e => {
   const el = e.target.closest("[data-act]");
-  if (el) handleDataAction(el);
+  if (el) handleDataAction(el, e);
 });
 
 document.addEventListener("keydown", e => {
   if (e.key !== "Enter") return;
   const el = e.target.closest?.("[data-act]");
-  if (el) { e.preventDefault(); handleDataAction(el); }
+  if (el) { e.preventDefault(); handleDataAction(el, e); }
 });
 
 init();
