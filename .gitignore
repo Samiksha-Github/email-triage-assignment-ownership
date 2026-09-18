@@ -24,6 +24,12 @@ env/
 token.json
 client_secret*.json
 
+# Your personal label taxonomy (LABEL_GUIDE.md ships as a generic example)
+LABEL_GUIDE.local.md
+
+# Local data backups
+data/backup-*/
+
 # IDE
 .vscode/
 .idea/

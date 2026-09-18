@@ -4,7 +4,16 @@ from pathlib import Path
 import re
 
 
-GUIDE_FILE = Path(__file__).parent.parent / "LABEL_GUIDE.md"
+ROOT = Path(__file__).parent.parent
+# LABEL_GUIDE.md ships as a generic example. Describe your own labels in
+# LABEL_GUIDE.local.md instead — it is gitignored, so your real taxonomy (which
+# says a lot about your life) never lands in a public repo.
+GUIDE_FILE = ROOT / "LABEL_GUIDE.md"
+LOCAL_GUIDE_FILE = ROOT / "LABEL_GUIDE.local.md"
+
+
+def _active_guide() -> Path:
+    return LOCAL_GUIDE_FILE if LOCAL_GUIDE_FILE.exists() else GUIDE_FILE
 
 
 def _guide_key(name: str) -> str:
@@ -23,9 +32,10 @@ def _description(guide: dict[str, str], name: str) -> str:
 
 
 def load_guide() -> dict[str, str]:
-    if not GUIDE_FILE.exists():
+    guide_file = _active_guide()
+    if not guide_file.exists():
         return {}
-    text = GUIDE_FILE.read_text(encoding="utf-8")
+    text = guide_file.read_text(encoding="utf-8")
     sections: dict[str, str] = {}
     matches = list(re.finditer(r"^##\s+(.+?)\s*$", text, re.MULTILINE))
     for index, match in enumerate(matches):
