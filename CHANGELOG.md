@@ -19,8 +19,21 @@ Notable user-facing changes are documented here.
 - Remote images and other remote content in email HTML are blocked by default, so
   tracking pixels can't report an open. Load them per message, or turn the setting off.
 - Two-column triage layout on wide screens: the email on the left, every decision on
-  the right and above the fold.
+  the right and above the fold — including Discuss & Draft.
+- `LABEL_GUIDE.local.md`: describe your own labels in a Git-ignored file. The shipped
+  `LABEL_GUIDE.md` is a generic example, so a personal taxonomy never reaches a public repo.
 - `stop.bat` for Windows.
+
+### Fixed
+
+- Gmail calls shared one HTTP connection across FastAPI's worker threads, which
+  corrupted TLS under concurrent requests (`SSL: WRONG_VERSION_NUMBER`,
+  `DECRYPTION_FAILED_OR_BAD_RECORD_MAC`). Each thread now uses its own connection.
+- `/messages/next` re-paged the whole inbox on every card, so triage got slower the
+  longer a session ran. A queue cursor pages once and walks it in memory.
+- The queue counter no longer drifts while decisions are in flight.
+- Browsers could run a cached `app.js` against an updated `index.html` after an
+  upgrade; static files now revalidate.
 
 - Label-first triage with concrete AI label recommendations.
 - Editable Markdown label taxonomy supplied to the AI prompt.
