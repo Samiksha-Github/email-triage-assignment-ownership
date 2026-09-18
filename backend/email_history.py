@@ -13,6 +13,7 @@ from datetime import datetime
 from pathlib import Path
 
 import atomicio
+import jsonl_cache
 from config import DEMO_MODE
 
 DATA_DIR = Path(__file__).parent.parent / "data"
@@ -117,20 +118,12 @@ def get_history_stats() -> dict:
 
     total = 0
     actions = {}
-    with open(HISTORY_FILE, "r", encoding="utf-8") as f:
-        for line in f:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                record = json.loads(line)
-                if record.get("__demo_seed__") and not DEMO_MODE:
-                    continue
-                total += 1
-                act = record.get("action", "unknown")
-                actions[act] = actions.get(act, 0) + 1
-            except json.JSONDecodeError:
-                continue
+    for record in jsonl_cache.read_records(HISTORY_FILE):
+        if record.get("__demo_seed__") and not DEMO_MODE:
+            continue
+        total += 1
+        act = record.get("action", "unknown")
+        actions[act] = actions.get(act, 0) + 1
 
     return {"total": total, "actions": actions}
 
@@ -140,20 +133,10 @@ def get_recent_emails(n: int = 10) -> list[dict]:
     if not HISTORY_FILE.exists():
         return []
 
-    records = []
-    with open(HISTORY_FILE, "r", encoding="utf-8") as f:
-        for line in f:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                record = json.loads(line)
-                if record.get("__demo_seed__") and not DEMO_MODE:
-                    continue
-                records.append(record)
-            except json.JSONDecodeError:
-                continue
-
+    records = [
+        r for r in jsonl_cache.read_records(HISTORY_FILE)
+        if DEMO_MODE or not r.get("__demo_seed__")
+    ]
     return records[-n:]
 
 

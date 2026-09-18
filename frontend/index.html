@@ -25,6 +25,18 @@
     <span id="queue-count" class="queue-count" title="Unread remaining"></span>
     <button id="snoozed-chip" class="snoozed-chip" style="display:none" onclick="openSnoozedView()" aria-label="Snoozed emails"></button>
     <span id="status-text"></span>
+    <div class="history-wrap">
+      <button class="header-btn history-btn" id="history-btn" onclick="toggleHistory()" aria-haspopup="true" aria-expanded="false" aria-controls="history-panel" aria-keyshortcuts="H" title="Everything you decided this session (H)">
+        History<span id="history-count" class="history-count"></span>
+      </button>
+      <div id="history-panel" class="history-panel" hidden>
+        <div class="history-head">
+          <strong>This session</strong>
+          <span>Undo any decision, in any order</span>
+        </div>
+        <div id="history-list" class="history-list" role="list"></div>
+      </div>
+    </div>
     <nav class="header-nav">
       <button class="header-btn" onclick="showView('triage')" id="nav-triage" aria-label="Triage view">Triage</button>
       <button class="header-btn" onclick="showView('analytics')" id="nav-analytics" aria-label="Analytics">Analytics</button>
@@ -44,6 +56,25 @@
       generated locally (no API key). Triage away; nothing leaves your machine.
     </span>
     <button class="demo-reset" onclick="resetDemo()" title="Restore the sample inbox and dashboards">Reset demo</button>
+  </div>
+
+  <div id="keyguard-banner" class="keyguard-banner" role="alert" hidden>
+    <div class="keyguard-copy">
+      <strong>Keyboard shortcuts paused.</strong>
+      The <kbd id="keyguard-key">A</kbd> key looks stuck (<span id="keyguard-reason">firing over and over</span>),
+      so nothing gets triaged by accident. Mouse clicks still work.
+      <span id="keyguard-auto" class="keyguard-auto"></span>
+    </div>
+    <div class="keyguard-buttons">
+      <button id="keyguard-undo" class="keyguard-undo" onclick="undoKeyguardDamage()" hidden>Undo those decisions</button>
+      <button class="keyguard-resume" onclick="resumeShortcuts()">Turn shortcuts back on</button>
+    </div>
+  </div>
+
+  <div id="tour-offer" class="tour-offer" style="display:none" role="region" aria-label="Getting started">
+    <span><strong>New here?</strong> A 60-second tour shows how triage, labels, and undo fit together.</span>
+    <button class="tour-offer-go" onclick="answerTourOffer(true)">Show me</button>
+    <button class="tour-offer-no" onclick="answerTourOffer(false)">No thanks</button>
   </div>
 
   <div id="undo-bar" class="undo-bar" style="display:none" role="region" aria-label="Undo recent actions"></div>
@@ -84,10 +115,12 @@
         <li><kbd>S</kbd> Skip</li>
         <li><kbd>D</kbd> Discuss &amp; draft</li>
         <li><kbd>U</kbd> Undo last action</li>
+        <li><kbd>H</kbd> History: undo any earlier decision</li>
         <li><kbd>Enter</kbd> Apply AI suggestion</li>
         <li><kbd>Esc</kbd> Close modal / discuss</li>
         <li><kbd>?</kbd> This help</li>
       </ul>
+      <p class="help-note">Holding a key never repeats an action. If a key sticks or chatters, shortcuts pause until it's released.</p>
       <button class="modal-close" onclick="toggleHelp()">Close</button>
     </div>
   </div>

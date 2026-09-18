@@ -20,10 +20,14 @@ DEFAULTS = {
         "rules_engine": True,
         "streaks": True,
         "smart_replies": True,
+        # Email HTML is rendered with a strict CSP until you ask for the images,
+        # so tracking pixels don't fire just because you looked at the message.
+        "block_remote_content": True,
     },
     "theme": "dark",  # "dark" | "light"
     "ai_persona": "default",
     "default_model": "openai",
+    "queue_include_read": False,  # "All inbox" mode survives a reload
 }
 
 

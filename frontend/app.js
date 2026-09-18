@@ -8,9 +8,22 @@ let discussOpen = false;
 let appSettings = {};
 let currentView = "triage";
 let currentSuggestion = null;
-let undoStack = []; // last (max 2) reversible actions, newest last
-let prefetch = null; // { data, suggestion: Promise } warmed-up next email, 1 ahead
-let prefetchToken = 0; // bumped whenever the card changes; discards stale in-flight prefetches
+let actionHistory = []; // this session's decisions, oldest first; any of them can be undone
+const HISTORY_MAX = 50;
+let historySeq = 0;
+// Decisions are optimistic: the next email shows immediately and the Gmail change
+// is sent in the background. inFlight holds those pending changes by message id,
+// so the same email can't be decided twice and look-ahead fetches skip it.
+const inFlight = new Map(); // message id -> Promise<boolean>
+let decisionSeq = 0; // bumps on every decision; lets prefetched queue counts catch up
+let dispatchingKey = null; // key code while a keyboard shortcut is being handled
+
+// Look-ahead: the next PREFETCH_DEPTH emails (and their AI suggestions) are loaded
+// before you need them, so advancing is instant even when you triage quickly.
+const PREFETCH_DEPTH = 2;
+let prefetchQueue = []; // [{ data, suggestion: Promise, uncounted, seq }]
+let prefetchToken = 0; // bumped to discard look-ahead that no longer matches the queue
+let prefetchFilling = null; // token of the fill loop currently running
 let aiHealth = null; // { ollama, openai, claude } — which backends are configured/usable
 let includeRead = false;
 let queueLoadToken = 0;
@@ -37,7 +50,7 @@ const TOUR_STEPS = [
   },
   {
     title: "Every decision remains yours",
-    copy: "Archive, mark read, snooze, skip, or open a discussion. Recent filing decisions can be undone, including the original read or unread state.",
+    copy: "Archive, mark read, snooze, skip, or open a discussion. Made a wrong call? Press U, or open History (H) to undo any earlier decision — the original read or unread state comes back too.",
     selector: ".actions",
   },
   {
@@ -83,21 +96,24 @@ function clearDebug() {
 // ── Bootstrap ──────────────────────────────────────────────────────────────
 
 async function init() {
-  await loadSettings();
+  // Settings, AI health, and labels are independent — fetch them together.
+  // Labels must land before the first card so badges render names, not raw IDs.
+  const [, , fetchedLabels] = await Promise.all([loadSettings(), fetchAiHealth(), fetchLabels()]);
+  labels = fetchedLabels;
   renderDemoBanner();
   applyTheme(appSettings.theme || "dark");
   selectedModel = appSettings.default_model || "openai";
   highlightModel();
-  await fetchAiHealth();
   updateModelAvailability();
+  setIncludeReadControl(!!appSettings.queue_include_read);
   if (new URLSearchParams(location.search).get("debug") === "1") {
     const dbg = document.getElementById("nav-debug");
     if (dbg) dbg.style.display = "";
   }
-  labels = await fetchLabels(); // must resolve before the first card so badges/labels render names, not raw IDs
+  renderHistory();
   await Promise.all([loadNextCard(), loadStats(), loadSnoozedCount()]);
   updateNavHighlight();
-  window.setTimeout(maybeStartTour, 250);
+  maybeOfferTour();
 }
 
 async function fetchLabels() {
@@ -164,13 +180,18 @@ function updateQueueCount(n) {
   el.title = includeRead ? "Inbox messages remaining (includes read)" : "Unread primary messages remaining";
 }
 
-function setIncludeRead(enabled) {
+// Reflect the queue mode in the UI without reloading or saving (used at boot).
+function setIncludeReadControl(enabled) {
   includeRead = !!enabled;
   const control = document.getElementById("include-read-toggle");
   if (control) control.checked = includeRead;
   document.body.classList.toggle("include-read-mode", includeRead);
-  prefetch = null;
-  prefetchToken++;
+}
+
+function setIncludeRead(enabled) {
+  setIncludeReadControl(enabled);
+  saveSettings({ queue_include_read: includeRead }); // survives a reload
+  resetPrefetch();
   toast(includeRead ? "All inbox mode: newest messages first" : "Unread mode: primary inbox only");
   loadNextCard();
 }
@@ -194,11 +215,24 @@ function isTourOpen() {
   return document.getElementById("onboarding-tour").style.display !== "none";
 }
 
-function maybeStartTour() {
-  if (!tourHasRun()) startTour();
+// First run: offer the tour in a slim bar instead of dropping a modal over the
+// email the user just opened the app to read.
+function maybeOfferTour() {
+  if (tourHasRun()) return;
+  const bar = document.getElementById("tour-offer");
+  if (bar) bar.style.display = "flex";
+}
+
+function answerTourOffer(start) {
+  const bar = document.getElementById("tour-offer");
+  if (bar) bar.style.display = "none";
+  if (start) startTour();
+  else markTourComplete();
 }
 
 async function startTour() {
+  const offer = document.getElementById("tour-offer");
+  if (offer) offer.style.display = "none";
   tourReturnFocus = document.activeElement;
   if (currentView !== "triage") await loadNextCard();
   tourStep = 0;
@@ -360,7 +394,11 @@ function renderDemoBanner() {
 
 async function resetDemo() {
   try {
+    // A decision still on its way would land after the reset and re-hide its email.
+    await Promise.all([...inFlight.values()]);
     await fetch(`${API}/demo/reset`, { method: "POST" });
+    actionHistory = []; // those decisions no longer exist server-side
+    renderHistory();
     toast("Demo reset — sample inbox restored");
     await loadStats();
     if (currentView === "analytics") renderAnalytics();
@@ -397,10 +435,9 @@ async function loadNextCard() {
   currentMessage = null;
   updateNavHighlight();
   setApp(`<div class="state-loading"><div class="spinner"></div></div>`);
-  prefetch = null;
-  prefetchToken++; // invalidate any in-flight prefetch from the previous card
+  resetPrefetch(); // anything warmed up for the previous card is stale now
   try {
-    const data = await fetchMessage(null);
+    const data = stampQueueCount(await fetchMessage(excludedIds()));
     if (loadToken !== queueLoadToken) return;
     renderMessageData(data);
   } catch (e) {
@@ -461,18 +498,68 @@ async function pollAuth() {
 // Advance after an action: use the warmed-up next email if we have one,
 // otherwise fall back to a normal fetch.
 function advanceCard() {
-  if (prefetch && prefetch.data) {
-    const { data, suggestion } = prefetch;
-    prefetch = null;
-    renderMessageData(data, suggestion);
+  const next = prefetchQueue.shift();
+  if (next) {
+    renderMessageData(next.data, next.suggestion);
   } else {
     loadNextCard();
   }
 }
 
-async function fetchMessage(excludeId) {
+// Ids the server must not hand back: the card on screen, emails already warmed
+// up, and emails whose Gmail change hasn't landed yet (so aren't "seen" server-side).
+function excludedIds() {
+  const ids = new Set(inFlight.keys());
+  if (currentMessage) ids.add(currentMessage.id);
+  for (const p of prefetchQueue) if (p.data.message) ids.add(p.data.message.id);
+  return [...ids];
+}
+
+// The server's count only reflects decisions that have *landed*. Remember how
+// many were still outstanding when this payload was fetched, so the header count
+// can be corrected when the card is actually shown.
+function stampQueueCount(data) {
+  return { ...data, uncounted: inFlight.size, seq: decisionSeq };
+}
+
+function shownQueueCount(data) {
+  if (data.remaining == null) return data.remaining;
+  const since = decisionSeq - (data.seq ?? decisionSeq);
+  return Math.max(data.remaining - (data.uncounted || 0) - since, 0);
+}
+
+function resetPrefetch() {
+  prefetchQueue = [];
+  prefetchToken++;
+}
+
+async function fillPrefetch() {
+  const token = prefetchToken;
+  if (prefetchFilling === token) return; // a fill loop for this queue is already running
+  prefetchFilling = token;
+  try {
+    while (token === prefetchToken && currentMessage && prefetchQueue.length < PREFETCH_DEPTH) {
+      const tail = prefetchQueue[prefetchQueue.length - 1];
+      if (tail && !tail.data.message) return; // already know where the inbox ends
+      const data = stampQueueCount(await fetchMessage(excludedIds()));
+      if (token !== prefetchToken) return; // queue changed while we waited; drop this result
+      if (data.message && excludedIds().includes(data.message.id)) return; // raced a decision
+      // .catch keeps a discarded suggestion (model switch / undo) from logging an unhandled rejection.
+      const suggestion = data.message
+        ? fetchSuggestionFor(data.message.id).catch(() => null)
+        : Promise.resolve(null);
+      prefetchQueue.push({ data, suggestion });
+    }
+  } catch {
+    // Look-ahead is best effort; advancing falls back to a normal fetch.
+  } finally {
+    if (prefetchFilling === token) prefetchFilling = null;
+  }
+}
+
+async function fetchMessage(excludeIds = []) {
   const params = new URLSearchParams();
-  if (excludeId) params.set("exclude", excludeId);
+  if (excludeIds.length) params.set("exclude", excludeIds.join(","));
   if (includeRead) params.set("include_read", "true");
   const query = params.toString();
   const url = `${API}/messages/next${query ? `?${query}` : ""}`;
@@ -496,7 +583,7 @@ function renderMessageData(data, suggestionPromise = null) {
   discussOpen = false;
   chatHistory = [];
   currentSuggestion = null;
-  updateQueueCount(data.remaining);
+  updateQueueCount(shownQueueCount(data));
 
   if (data.done || !data.message) {
     currentMessage = null; // else keydown shortcuts keep acting on the last email
@@ -504,30 +591,11 @@ function renderMessageData(data, suggestionPromise = null) {
     return;
   }
   currentMessage = data.message;
+  cardShownAt = performance.now();
   renderCard(data.message, data.rule_match, data.sender_suggestion);
-  if (data.message.body_html) {
-    const frame = document.getElementById("email-frame");
-    if (frame) frame.srcdoc = prepEmailHtml(data.message.body_html);
-  }
+  if (data.message.body_html) renderEmailBody(data.message.body_html, false);
   attachSuggestion(suggestionPromise || fetchSuggestionFor(data.message.id), data.message.id);
-  prefetchNext(data.message.id);
-}
-
-// Warm up the next email + its suggestion, 1 ahead only.
-async function prefetchNext(currentId) {
-  const token = ++prefetchToken;
-  prefetch = null;
-  try {
-    const data = await fetchMessage(currentId);
-    if (token !== prefetchToken) return; // card moved on while we waited; drop this result
-    // .catch keeps a discarded suggestion (model switch / undo) from logging an unhandled rejection.
-    const suggestion = data.message
-      ? fetchSuggestionFor(data.message.id).catch(() => null)
-      : Promise.resolve(null);
-    prefetch = { data, suggestion };
-  } catch {
-    if (token === prefetchToken) prefetch = null;
-  }
+  fillPrefetch();
 }
 
 function renderEmpty() {
@@ -549,12 +617,16 @@ function renderCard(msg, ruleMatch, senderSuggestion) {
     .filter(id => !["UNREAD","INBOX","CATEGORY_PERSONAL","CATEGORY_UPDATES","CATEGORY_PROMOTIONS","CATEGORY_FORUMS","CATEGORY_SOCIAL"].includes(id))
     .map(id => {
       const found = labels.find(l => l.id === id);
-      return `<span class="label-badge">${found ? found.name : id}</span>`;
+      return `<span class="label-badge">${escHtml(found ? found.name : id)}</span>`;
     }).join("");
 
   const bodyContent = msg.body_html
     // allow-popups lets links open; NO allow-scripts, so email JS stays inert.
-    ? `<iframe class="card-body-frame" sandbox="allow-popups allow-popups-to-escape-sandbox" id="email-frame"></iframe>`
+    ? `<div id="remote-notice" class="remote-notice" hidden>
+         <span>Remote images blocked so trackers don't know you opened this.</span>
+         <button class="banner-btn" onclick="loadRemoteContent()">Load images</button>
+       </div>
+       <iframe class="card-body-frame" sandbox="allow-popups allow-popups-to-escape-sandbox" id="email-frame" title="Email content"></iframe>`
     : `<div class="card-body">${escHtml(msg.body || msg.snippet || "")}</div>`;
 
   // Build suggestion banners
@@ -575,10 +647,8 @@ function renderCard(msg, ruleMatch, senderSuggestion) {
   }
 
   setApp(`
-    <div id="ai-suggestion" class="ai-suggestion loading">
-      <span class="ai-spinner"></span> Thinking about this one…
-    </div>
-    ${banners}
+    <div class="triage-layout">
+    <div class="triage-main">
     <div class="card">
       <div class="card-meta">
         <div class="card-subject">${escHtml(msg.subject)}</div>
@@ -589,21 +659,31 @@ function renderCard(msg, ruleMatch, senderSuggestion) {
       </div>
       ${bodyContent}
     </div>
+    </div>
+    <aside class="triage-side" aria-label="Decide on this email">
+    <div class="triage-top">
+      <div id="ai-suggestion" class="ai-suggestion loading" aria-live="polite">
+        <span class="ai-spinner"></span> Thinking about this one…
+      </div>
+      ${banners}
+    </div>
     <section class="label-workbench" aria-label="File this email">
       <div class="label-workbench-head">
         <div><strong>File &amp; clear inbox</strong><span>Marks read by default. Hold <b>Shift</b> while choosing to keep unread.</span></div>
-        <button class="label-more" onclick="openLabelModal()">All labels <span class="kbd">L</span></button>
+        <button class="label-more" onclick="openLabelModal()" aria-keyshortcuts="L">All labels <span class="kbd" aria-hidden="true">L</span></button>
       </div>
       <div id="quick-labels" class="quick-labels">${quickLabelsHtml()}</div>
     </section>
     <div class="actions">
-      <button class="btn btn-archive" onclick="doArchive()">Archive only<span class="kbd">A</span></button>
-      <button class="btn btn-read"    onclick="doMarkRead()">Mark Read<span class="kbd">R</span></button>
-      <button class="btn btn-snooze"  onclick="openSnoozeMenu()">Snooze<span class="kbd">Z</span></button>
-      <button class="btn btn-skip"    onclick="doSkip()">Skip<span class="kbd">S</span></button>
-      <button class="btn btn-discuss" onclick="openDiscuss()">Discuss &amp; Draft<span class="kbd">D</span></button>
+      <button class="btn btn-archive" onclick="doArchive()" aria-keyshortcuts="A">Archive only<span class="kbd" aria-hidden="true">A</span></button>
+      <button class="btn btn-read"    onclick="doMarkRead()" aria-keyshortcuts="R">Mark Read<span class="kbd" aria-hidden="true">R</span></button>
+      <button class="btn btn-snooze"  onclick="openSnoozeMenu()" aria-keyshortcuts="Z">Snooze<span class="kbd" aria-hidden="true">Z</span></button>
+      <button class="btn btn-skip"    onclick="doSkip()" aria-keyshortcuts="S">Skip<span class="kbd" aria-hidden="true">S</span></button>
+      <button class="btn btn-discuss" onclick="openDiscuss()" aria-keyshortcuts="D">Discuss &amp; Draft<span class="kbd" aria-hidden="true">D</span></button>
     </div>
     <div id="discuss-container"></div>
+    </aside>
+    </div>
   `);
 }
 
@@ -676,7 +756,7 @@ function renderSuggestion(s) {
       Suggested: <strong>${escHtml(label)}</strong>
       ${s.reason ? `<span class="ai-reason">— ${escHtml(s.reason)}</span>` : ""}
     </div>
-    <button class="ai-apply" onclick="applySuggestion(event.shiftKey)">Apply <span class="kbd">Enter</span></button>
+    <button class="ai-apply" onclick="applySuggestion(event.shiftKey)" aria-keyshortcuts="Enter">Apply <span class="kbd" aria-hidden="true">Enter</span></button>
   `;
   if (s.action === "label") renderQuickLabels(s.label_id);
 }
@@ -697,59 +777,401 @@ function highlightModel() {
     b.classList.toggle("active", b.dataset.model === selectedModel));
 }
 
-// ── Undo ───────────────────────────────────────────────────────────────────
+// ── History & undo ─────────────────────────────────────────────────────────
+//
+// Every decision in this session lands in actionHistory. The undo bar shows the
+// latest two; the History panel (H) lists all of them so a run of wrong calls
+// can be walked back one by one, in any order.
 
-function pushUndo(id, action, msg) {
-  undoStack.push({ id, action, msg }); // keep the email so undo can show it again
-  if (undoStack.length > 2) undoStack.shift(); // keep only the last two
+// Keep only what the history row and the undo call need — not the HTML body.
+function historySnapshot(msg) {
+  return {
+    id: msg.id,
+    subject: msg.subject,
+    sender: msg.sender,
+    date: msg.date,
+    snippet: msg.snippet,
+    label_ids: msg.label_ids || [],
+  };
+}
+
+function recordAction(id, action, msg) {
+  const entry = {
+    key: ++historySeq,
+    id,
+    action,
+    at: Date.now(),
+    status: "sending", // sending | done | failed
+    undone: false,
+    viaKey: dispatchingKey, // which shortcut did it (for stuck-key cleanup)
+    msg: historySnapshot(msg),
+  };
+  actionHistory.push(entry);
+  if (actionHistory.length > HISTORY_MAX) actionHistory.shift();
+  renderHistory();
+  return entry;
+}
+
+function describeAction(action) {
+  const [verb, arg] = action.split(":");
+  if (verb === "label") {
+    const found = labels.find(l => l.id === arg);
+    return `Filed in ${found ? quickLabelName(found) : "label"}`;
+  }
+  if (verb === "snooze") {
+    const hours = Number(arg);
+    return `Snoozed ${hours >= 24 ? Math.round(hours / 24) + "d" : hours + "h"}`;
+  }
+  return { archive: "Archived", "mark-read": "Marked read", skip: "Skipped" }[verb] || verb;
+}
+
+function fmtAgo(ts) {
+  const s = Math.round((Date.now() - ts) / 1000);
+  if (s < 45) return "just now";
+  if (s < 3600) return `${Math.round(s / 60)}m ago`;
+  return new Date(ts).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+}
+
+function undoableEntries() {
+  return actionHistory.filter(h => !h.undone && h.status !== "failed");
+}
+
+function renderHistory() {
   renderUndoBar();
+  const count = document.getElementById("history-count");
+  const live = undoableEntries().length;
+  if (count) count.textContent = live ? String(live) : "";
+  const btn = document.getElementById("history-btn");
+  if (btn) {
+    btn.classList.toggle("has-items", live > 0);
+    btn.classList.toggle("has-failed", actionHistory.some(h => h.status === "failed" && !h.seenFailure));
+  }
+  const panel = document.getElementById("history-panel");
+  if (panel && !panel.hidden) renderHistoryPanel();
 }
 
 function renderUndoBar() {
   const bar = document.getElementById("undo-bar");
   if (!bar) return;
-  if (!undoStack.length) { bar.style.display = "none"; bar.innerHTML = ""; return; }
+  const recent = undoableEntries().slice(-2).reverse();
+  if (!recent.length) { bar.style.display = "none"; bar.innerHTML = ""; return; }
   bar.style.display = "flex";
-  // Newest first; the first button is the most recent action.
-  const ordered = undoStack.slice().reverse();
-  bar.innerHTML = `<span class="undo-label">Undo &amp; go back:</span>` + ordered.map((u, i) => {
-    const verb = u.action.split(":")[0];
-    const label = ACTION_LABELS[verb] || verb;
-    const subj = (u.msg?.subject || "(no subject)").slice(0, 34);
+  const more = undoableEntries().length - recent.length;
+  bar.innerHTML = `<span class="undo-label">Undo &amp; go back:</span>` + recent.map((h, i) => {
+    const subj = (h.msg.subject || "(no subject)").slice(0, 34);
     const rank = i === 0 ? "Most recent" : "One before";
-    return `<button class="undo-btn" data-act="undo" data-id="${escAttr(u.id)}" data-arg="${escAttr(u.action)}" title="Undo ${escHtml(label)} of &quot;${escAttr(u.msg?.subject || "")}&quot;">
-      <span class="undo-rank">↶ ${escHtml(rank)} · ${escHtml(label)}</span>
+    return `<button class="undo-btn" data-act="undo" data-entry="${h.key}" title="${escAttr(describeAction(h.action))}: ${escAttr(h.msg.subject || "")}">
+      <span class="undo-rank">↶ ${escHtml(rank)} · ${escHtml(describeAction(h.action))}</span>
       <span class="undo-subj">${escHtml(subj)}</span>
     </button>`;
+  }).join("") + (more > 0
+    ? `<button class="undo-more" onclick="toggleHistory(true)">+${more} more <span class="kbd" aria-hidden="true">H</span></button>`
+    : "");
+}
+
+function toggleHistory(force) {
+  const panel = document.getElementById("history-panel");
+  const btn = document.getElementById("history-btn");
+  if (!panel) return;
+  const open = typeof force === "boolean" ? force : panel.hidden;
+  panel.hidden = !open;
+  if (btn) btn.setAttribute("aria-expanded", String(open));
+  if (open) {
+    actionHistory.forEach(h => { if (h.status === "failed") h.seenFailure = true; });
+    btn?.classList.remove("has-failed");
+    renderHistoryPanel();
+    panel.querySelector("button:not(:disabled)")?.focus();
+  } else if (panel.contains(document.activeElement)) {
+    btn?.focus();
+  }
+}
+
+function renderHistoryPanel() {
+  const list = document.getElementById("history-list");
+  if (!list) return;
+  if (!actionHistory.length) {
+    list.innerHTML = `<div class="history-empty">Nothing yet. Decisions you make this session show up here, and each one can be undone.</div>`;
+    return;
+  }
+  list.innerHTML = actionHistory.slice().reverse().map(h => {
+    let side;
+    if (h.undone) side = `<span class="history-undone">Undone</span>`;
+    else if (h.status === "failed") side = `<span class="history-failed" title="${escAttr(h.error || "")}">Didn't go through</span>`;
+    else side = `<button class="small-btn" data-act="undo" data-entry="${h.key}" aria-label="Undo: ${escAttr(describeAction(h.action))}, ${escAttr(h.msg.subject || "no subject")}">Undo</button>`;
+    const note = h.status === "failed"
+      ? `<div class="history-note">Still in your inbox — it will come around again.</div>`
+      : h.status === "sending" ? `<div class="history-note">Saving to Gmail…</div>` : "";
+    return `
+    <div class="history-row ${h.undone ? "is-undone" : ""} ${h.status === "failed" ? "is-failed" : ""}" role="listitem">
+      <div class="history-main">
+        <div class="history-action">${escHtml(describeAction(h.action))}<span class="history-time">${escHtml(fmtAgo(h.at))}</span></div>
+        <div class="history-subj">${escHtml(h.msg.subject || "(no subject)")}</div>
+        <div class="history-sender">${escHtml(h.msg.sender || "")}</div>
+        ${note}
+      </div>
+      ${side}
+    </div>`;
   }).join("");
 }
 
-async function doUndo(id, action) {
-  const entry = undoStack.find(u => u.id === id && u.action === action);
+async function undoEntry(key, { show = true } = {}) {
+  const entry = actionHistory.find(h => h.key === key);
+  if (!entry || entry.undone || entry.pending) return false;
+  entry.pending = true; // double-click / key bounce must not send two undos
   try {
-    const r = await fetch(`${API}/messages/${id}/undo`, {
+    // An optimistic decision may still be on its way to Gmail. Undoing before it
+    // lands would be overwritten by it, so wait for it first.
+    if (entry.status === "sending") await entry.request;
+    if (entry.status === "failed") {
+      toast("That one never went through — nothing to undo");
+      return false;
+    }
+    const r = await fetch(`${API}/messages/${encodeURIComponent(entry.id)}/undo`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        action,
-        was_unread: entry?.msg?.label_ids?.includes("UNREAD") ?? true,
+        action: entry.action,
+        was_unread: entry.msg.label_ids.includes("UNREAD"),
       }),
     });
     if (!r.ok) throw new Error(await errText(r));
-    undoStack = undoStack.filter(u => !(u.id === id && u.action === action));
-    renderUndoBar();
+    entry.undone = true;
+    renderHistory();
     loadStats();
-    prefetch = null; // undo re-queues an email; re-evaluate what's next
-    if (action.startsWith("snooze:")) loadSnoozedCount();
-    toast("Undone — showing it again");
-    // Go back: re-render the undone email so the user can re-decide.
-    if (entry?.msg) {
-      renderMessageData({ done: false, message: entry.msg, rule_match: null, sender_suggestion: null });
+    if (entry.action.startsWith("snooze:")) loadSnoozedCount();
+    resetPrefetch(); // undo re-queues an email; re-evaluate what's next
+    if (show) {
+      toast(`Undone: ${describeAction(entry.action)} — showing it again`);
+      await showUndoneMessage(entry);
     }
+    return true;
   } catch (e) {
-    toast(`Undo failed: ${e.message}`);
+    toast(`Undo failed: ${e.message}`, { error: true });
+    return false;
+  } finally {
+    entry.pending = false;
   }
 }
+
+// Undo several decisions, newest first, then show the oldest one again — that
+// is the first email the burst touched, so triage resumes exactly where it went wrong.
+async function undoMany(keys) {
+  const entries = keys
+    .map(k => actionHistory.find(h => h.key === k))
+    .filter(Boolean)
+    .sort((a, b) => b.key - a.key);
+  let undone = 0;
+  let oldest = null;
+  for (const entry of entries) {
+    if (await undoEntry(entry.key, { show: false })) { undone++; oldest = entry; }
+  }
+  if (!undone) return;
+  toast(`Undid ${undone} decision${undone === 1 ? "" : "s"}`);
+  if (oldest) await showUndoneMessage(oldest);
+}
+
+// Bring the undone email back on screen so it can be re-decided. The history
+// only kept a lightweight snapshot, so fetch the full body again.
+async function showUndoneMessage(entry) {
+  let msg = { ...entry.msg, body: entry.msg.snippet || "" };
+  try {
+    const r = await fetch(`${API}/messages/${encodeURIComponent(entry.id)}`);
+    if (r.ok) msg = (await r.json()).message || msg;
+  } catch {}
+  // Show the read state the email had before the decision, not after it.
+  msg = { ...msg, label_ids: entry.msg.label_ids };
+  renderMessageData({ done: false, message: msg, rule_match: null, sender_suggestion: null });
+}
+
+function undoNewest() {
+  const latest = undoableEntries().pop();
+  if (latest) undoEntry(latest.key);
+  else toast("Nothing to undo");
+}
+
+// ── Stuck-key guard ────────────────────────────────────────────────────────
+//
+// A worn or dirty keyboard can hold a key down or chatter it. Without a guard,
+// a stuck "A" archives the whole inbox in seconds. Triage shortcuts pass through
+// keyGuardAllows(), which:
+//   • ignores OS auto-repeat outright (holding a key never repeats an action)
+//   • drops a second press of the same key inside minGapMs (contact bounce)
+//   • pauses ALL shortcuts when a key
+//       - is held past holdMs,
+//       - sends keydown twice without a keyup in between,
+//       - chatters: fastBurst.count presses inside fastBurst.windowMs (~10 Hz), or
+//       - keeps going: streak.count presses in a row, each within streak.maxGapMs
+// On top of that, a key can't act on a card that has been on screen for less than
+// cardDwellMs — nobody can read a new email that fast, so a press that early is
+// the previous press leaking through, not a decision.
+// While paused, the mouse still works. Shortcuts resume by button, or on their
+// own once the offending key has been released and quiet for quietMs.
+
+const KEY_GUARD = {
+  minGapMs: 120,
+  holdMs: 650,
+  fastBurst: { count: 3, windowMs: 350 },
+  streak: { count: 5, maxGapMs: 450 }, // a bouncing key gets at most 4 decisions in
+  cardDwellMs: 200,
+  quietMs: 1500,
+  autoResumeLimit: 2, // after this many trips in a row, only the button resumes
+};
+
+let cardShownAt = 0; // performance.now() when the current email was rendered
+
+const keyGuard = {
+  held: new Map(),     // code -> timestamp of the press
+  presses: new Map(),  // code -> recent press timestamps
+  streaks: new Map(),  // code -> { count, last }
+  lastFire: new Map(), // code -> timestamp of the last press that ran an action
+  paused: false,
+  pausedKey: null,
+  trips: 0,
+  resumeTimer: null,
+};
+
+const GUARDED_LETTERS = new Set(["a", "r", "l", "z", "s", "d", "u", "h", "enter"]);
+
+function guardCode(e) {
+  return e.code || e.key;
+}
+
+function isGuardedKey(e) {
+  if (/^(?:Digit|Numpad)[1-9]$/.test(e.code || "")) return true;
+  return GUARDED_LETTERS.has((e.key || "").toLowerCase());
+}
+
+function keyDisplayName(code) {
+  const m = String(code).match(/^(?:Key|Digit|Numpad)(.+)$/);
+  return m ? m[1] : String(code);
+}
+
+function keyGuardAllows(e) {
+  const code = guardCode(e);
+  const now = performance.now();
+
+  if (keyGuard.paused) {
+    if (code === keyGuard.pausedKey) scheduleAutoResume(); // still chattering: push resume out
+    return false;
+  }
+
+  if (e.repeat) {
+    const since = keyGuard.held.get(code);
+    if (since !== undefined && now - since > KEY_GUARD.holdMs) pauseShortcuts(code, "held down");
+    return false;
+  }
+
+  if (keyGuard.held.has(code)) {
+    // keydown again with no keyup: the switch never released
+    pauseShortcuts(code, "pressing without releasing");
+    return false;
+  }
+  keyGuard.held.set(code, now);
+
+  const recent = (keyGuard.presses.get(code) || []).filter(t => now - t < KEY_GUARD.fastBurst.windowMs);
+  recent.push(now);
+  keyGuard.presses.set(code, recent);
+  if (recent.length >= KEY_GUARD.fastBurst.count) {
+    pauseShortcuts(code, "firing faster than anyone types");
+    return false;
+  }
+
+  const prev = keyGuard.streaks.get(code);
+  const streak = prev && now - prev.last <= KEY_GUARD.streak.maxGapMs
+    ? { count: prev.count + 1, last: now }
+    : { count: 1, last: now };
+  keyGuard.streaks.set(code, streak);
+  if (streak.count >= KEY_GUARD.streak.count) {
+    pauseShortcuts(code, "firing over and over");
+    return false;
+  }
+
+  const last = keyGuard.lastFire.get(code);
+  if (last !== undefined && now - last < KEY_GUARD.minGapMs) return false;
+  keyGuard.lastFire.set(code, now);
+  return true;
+}
+
+function pauseShortcuts(code, reason) {
+  if (keyGuard.paused) return;
+  keyGuard.paused = true;
+  keyGuard.pausedKey = code;
+  keyGuard.trips++;
+  debugLog("warn", `Shortcuts paused: ${code} ${reason}`);
+  const banner = document.getElementById("keyguard-banner");
+  if (banner) {
+    document.getElementById("keyguard-key").textContent = keyDisplayName(code);
+    document.getElementById("keyguard-reason").textContent = reason;
+    const auto = keyGuard.trips <= KEY_GUARD.autoResumeLimit;
+    document.getElementById("keyguard-auto").textContent = auto
+      ? "They'll switch back on by themselves once the key has been quiet for a moment."
+      : "It keeps happening, so they'll stay off until you turn them back on.";
+    renderKeyguardDamage(code);
+    banner.hidden = false;
+  }
+  document.body.classList.add("keys-paused");
+  closeModal();
+}
+
+// Decisions that key made in the last few seconds, i.e. the ones the stuck key
+// probably made on its own before the guard caught it.
+function recentDecisionsByKey(code, windowMs = 8000) {
+  const since = Date.now() - windowMs;
+  return actionHistory.filter(h =>
+    h.viaKey === code && h.at >= since && !h.undone && h.status !== "failed");
+}
+
+function renderKeyguardDamage(code) {
+  const btn = document.getElementById("keyguard-undo");
+  if (!btn) return;
+  const hits = recentDecisionsByKey(code);
+  btn.hidden = hits.length === 0;
+  btn.textContent = `Undo ${hits.length === 1 ? "that 1 decision" : `those ${hits.length} decisions`}`;
+  btn.dataset.keys = hits.map(h => h.key).join(",");
+}
+
+function undoKeyguardDamage() {
+  const btn = document.getElementById("keyguard-undo");
+  const keys = (btn?.dataset.keys || "").split(",").filter(Boolean).map(Number);
+  if (btn) btn.hidden = true;
+  if (keys.length) undoMany(keys);
+}
+
+function scheduleAutoResume() {
+  clearTimeout(keyGuard.resumeTimer);
+  if (keyGuard.trips > KEY_GUARD.autoResumeLimit) return;
+  if (keyGuard.held.has(keyGuard.pausedKey)) return; // wait for its keyup
+  keyGuard.resumeTimer = setTimeout(() => resumeShortcuts(true), KEY_GUARD.quietMs);
+}
+
+function resumeShortcuts(automatic = false) {
+  clearTimeout(keyGuard.resumeTimer);
+  keyGuard.paused = false;
+  keyGuard.pausedKey = null;
+  keyGuard.held.clear();
+  keyGuard.presses.clear();
+  keyGuard.streaks.clear();
+  keyGuard.lastFire.clear();
+  if (!automatic) keyGuard.trips = 0;
+  const banner = document.getElementById("keyguard-banner");
+  if (banner) banner.hidden = true;
+  document.body.classList.remove("keys-paused");
+  toast(automatic ? "Key released — shortcuts back on" : "Shortcuts back on");
+}
+
+document.addEventListener("keyup", e => {
+  const code = guardCode(e);
+  keyGuard.held.delete(code);
+  if (keyGuard.paused && code === keyGuard.pausedKey) scheduleAutoResume();
+});
+
+// A keyup that happens while another window has focus never reaches us.
+window.addEventListener("blur", () => keyGuard.held.clear());
+
+// Steady typing without the key going wild resets the "keeps happening" count.
+setInterval(() => {
+  if (!keyGuard.paused && keyGuard.trips > 0) keyGuard.trips--;
+}, 60_000);
 
 // ── Keyboard shortcuts ────────────────────────────────────────────────────
 
@@ -770,8 +1192,10 @@ document.addEventListener("keydown", (e) => {
 
   const modalOpen = document.getElementById("label-modal").style.display !== "none";
   const helpOpen = document.getElementById("help-overlay").style.display !== "none";
+  const historyOpen = !document.getElementById("history-panel").hidden;
   if (e.key === "Escape") {
     if (helpOpen) toggleHelp();
+    else if (historyOpen) toggleHistory(false);
     else if (modalOpen) closeModal();
     else if (discussOpen) closeDiscuss();
     return;
@@ -779,7 +1203,22 @@ document.addEventListener("keydown", (e) => {
   // While a modal/overlay is open, don't fire triage shortcuts (label/snooze
   // items handle their own Enter via event delegation).
   if (modalOpen || helpOpen) return;
+
+  // Enter on a focused button belongs to that button, not the AI suggestion.
+  if (e.key === "Enter" && document.activeElement?.closest?.("button, a, [data-act]")) return;
+
+  // Everything below can change mail. Nothing gets past a stuck key.
+  if (isGuardedKey(e)) {
+    if (!keyGuardAllows(e)) { e.preventDefault(); return; }
+  } else {
+    return;
+  }
+
+  if (e.key.toLowerCase() === "h") { e.preventDefault(); toggleHistory(); return; }
+  if (e.key.toLowerCase() === "u") { e.preventDefault(); undoNewest(); return; }
+  if (historyOpen) return; // the panel's own buttons handle Enter
   if (currentView !== "triage" || !currentMessage) return;
+  if (performance.now() - cardShownAt < KEY_GUARD.cardDwellMs) return; // card too new to have been read
 
   // KeyboardEvent.key becomes punctuation for shifted number-row keys (for
   // example Shift+1 is "!"). Use code so 1–9 and Shift+1–9 share one path.
@@ -788,80 +1227,108 @@ document.addEventListener("keydown", (e) => {
     const quick = document.querySelector(`#quick-labels .quick-label[data-shortcut="${digit}"]`);
     if (quick) {
       e.preventDefault();
-      doLabel(quick.dataset.arg, "quick", e.shiftKey);
+      withKey(e, () => doLabel(quick.dataset.arg, "quick", e.shiftKey));
     }
     return;
   }
 
-  switch (e.key.toLowerCase()) {
-    // Enter (not Space) applies the AI suggestion — Space is left for scrolling
-    // long emails, so it can't accidentally archive.
-    case "enter": e.preventDefault(); applySuggestion(e.shiftKey); break;
-    case "a": e.preventDefault(); doArchive(); break;
-    case "r": e.preventDefault(); doMarkRead(); break;
-    case "l": e.preventDefault(); openLabelModal(); break;
-    case "z": e.preventDefault(); openSnoozeMenu(); break;
-    case "s": e.preventDefault(); doSkip(); break;
-    case "d": e.preventDefault(); openDiscuss(); break;
-    case "u": e.preventDefault(); undoNewest(); break;
-  }
+  withKey(e, () => {
+    switch (e.key.toLowerCase()) {
+      // Enter (not Space) applies the AI suggestion — Space is left for scrolling
+      // long emails, so it can't accidentally archive.
+      case "enter": e.preventDefault(); applySuggestion(e.shiftKey); break;
+      case "a": e.preventDefault(); doArchive(); break;
+      case "r": e.preventDefault(); doMarkRead(); break;
+      case "l": e.preventDefault(); openLabelModal(); break;
+      case "z": e.preventDefault(); openSnoozeMenu(); break;
+      case "s": e.preventDefault(); doSkip(); break;
+      case "d": e.preventDefault(); openDiscuss(); break;
+    }
+  });
 });
+
+// Decisions made synchronously inside fn are tagged with the key that caused them.
+function withKey(e, fn) {
+  dispatchingKey = guardCode(e);
+  try { fn(); } finally { dispatchingKey = null; }
+}
 
 // ── Actions ────────────────────────────────────────────────────────────────
 
-async function doArchive() {
-  const id = currentMessage.id;
-  await action(`/messages/${id}/archive`, {});
-  pushUndo(id, "archive", currentMessage);
-  toast("Archived");
+// Decide on the email on screen: record it, show the next email right away, and
+// send the Gmail change in the background. If Gmail rejects it, the history entry
+// is marked failed and the email is released back into the queue.
+// Resolves to whether the change landed. An email already being decided is ignored,
+// which is what stops a bounce or double-click from filing it twice.
+function decide(actionName, path, body, doneMessage) {
+  if (!currentMessage || inFlight.has(currentMessage.id)) return Promise.resolve(false);
+  const msg = currentMessage;
+  const entry = recordAction(msg.id, actionName, msg);
+  decisionSeq++;
+
+  const request = action(`/messages/${encodeURIComponent(msg.id)}${path}`, body)
+    .then(() => {
+      entry.status = "done";
+      loadStats();
+      return true;
+    })
+    .catch(e => {
+      entry.status = "failed";
+      entry.error = e.message;
+      const subject = (msg.subject || "that email").slice(0, 60);
+      const reason = e.message.replace(/[.\s]+$/, "");
+      toast(`Couldn't save "${subject}" to Gmail: ${reason}. It's still in your inbox.`, { error: true, ms: 7000 });
+      resetPrefetch(); // look-ahead skipped it while it was in flight; let it come back
+      if (currentMessage) fillPrefetch();
+      return false;
+    })
+    .finally(() => {
+      inFlight.delete(msg.id);
+      renderHistory();
+    });
+  entry.request = request;
+  inFlight.set(msg.id, request);
+
+  toast(doneMessage);
   advanceCard();
+  return request;
 }
 
-async function doMarkRead() {
-  const id = currentMessage.id;
-  await action(`/messages/${id}/mark-read`, {});
-  pushUndo(id, "mark-read", currentMessage);
-  toast("Marked read");
-  advanceCard();
+function doArchive() {
+  return decide("archive", "/archive", {}, "Archived");
 }
 
-async function doSkip() {
-  const id = currentMessage.id;
-  await action(`/messages/${id}/skip`, {});
-  pushUndo(id, "skip", currentMessage);
-  toast("Skipped");
-  advanceCard();
+function doMarkRead() {
+  return decide("mark-read", "/mark-read", {}, "Marked read");
 }
 
-async function doLabel(labelId, source = "manual", keepUnread = false) {
+function doSkip() {
+  return decide("skip", "/skip", {}, "Skipped");
+}
+
+function doLabel(labelId, source = "manual", keepUnread = false) {
   closeModal();
-  const id = currentMessage.id;
-  const result = await action(`/messages/${id}/label`, {
+  return decide(`label:${labelId}`, "/label", {
     label_id: labelId,
     archive: true,
     mark_read: !keepUnread,
     source,
-  });
-  pushUndo(id, `label:${labelId}`, currentMessage);
-  toast(`Filed in ${result.label?.name || "label"}, archived, and ${result.marked_read ? "marked read" : "kept unread"}`);
-  advanceCard();
+  }, `${describeAction(`label:${labelId}`)}, archived, and ${keepUnread ? "kept unread" : "marked read"}`);
 }
 
 async function action(path, body) {
-  disableButtons(true);
+  let r;
   try {
-    const r = await fetch(`${API}${path}`, {
+    r = await fetch(`${API}${path}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
     });
-    if (!r.ok) throw new Error(await errText(r));
-    const result = await r.json();
-    loadStats();
-    return result;
-  } finally {
-    disableButtons(false);
+  } catch {
+    throw new Error("the app server isn't responding");
   }
+  if (!r.ok) throw new Error(await errText(r));
+  return r.json();
 }
 
 // ── Label modal ────────────────────────────────────────────────────────────
@@ -915,8 +1382,10 @@ function quickLabelsHtml(suggestedId = null) {
     const shortcut = labelShortcut(label);
     return `
     <button class="quick-label ${label.id === suggestedId ? "suggested" : ""}"
-      data-act="quick-label" data-arg="${escAttr(label.id)}" data-shortcut="${shortcut}" title="${escAttr((label.description || label.name) + " — hold Shift to keep unread")}">
-      <span class="label-mark"></span>${escHtml(quickLabelName(label))}${label.id === suggestedId ? '<span class="quick-ai">AI</span>' : ""}<span class="kbd">${shortcut}</span>
+      data-act="quick-label" data-arg="${escAttr(label.id)}" data-shortcut="${shortcut}"
+      aria-label="${escAttr(quickLabelName(label) + (label.id === suggestedId ? " (AI suggestion)" : ""))}" aria-keyshortcuts="${shortcut}"
+      title="${escAttr((label.description || label.name) + " — hold Shift to keep unread")}">
+      <span class="label-mark" aria-hidden="true"></span>${escHtml(quickLabelName(label))}${label.id === suggestedId ? '<span class="quick-ai" aria-hidden="true">AI</span>' : ""}<span class="kbd" aria-hidden="true">${shortcut}</span>
     </button>`;
   }).join("");
 }
@@ -970,18 +1439,16 @@ function openSnoozeMenu() {
 
 async function doSnooze(hours) {
   closeModal();
-  const id = currentMessage.id;
-  await action(`/messages/${id}/snooze`, { hours });
-  pushUndo(id, `snooze:${hours}`, currentMessage);
-  toast(`Snoozed for ${hours >= 24 ? Math.round(hours / 24) + "d" : hours + "h"}`);
-  loadSnoozedCount();
-  advanceCard();
+  const ok = await decide(`snooze:${hours}`, "/snooze", { hours },
+    `Snoozed for ${hours >= 24 ? Math.round(hours / 24) + "d" : hours + "h"}`);
+  if (ok) loadSnoozedCount();
 }
 
 // ── Discuss panel ──────────────────────────────────────────────────────────
 
 async function openDiscuss() {
   discussOpen = true;
+  document.querySelector(".triage-layout")?.classList.add("is-discussing");
   renderDiscussPanel();
   if (featureEnabled("smart_replies")) {
     try {
@@ -992,7 +1459,18 @@ async function openDiscuss() {
   }
   setTimeout(() => {
     const input = document.getElementById("chat-input");
-    if (input) input.focus();
+    if (!input) return;
+    input.focus({ preventScroll: true });
+    // The panel opens at the bottom of the decision column. On wide screens that
+    // column scrolls by itself, so scroll only it — never the page, which would
+    // push the email and header out of view.
+    const panel = document.getElementById("discuss-container");
+    const side = panel?.closest(".triage-side");
+    if (side && getComputedStyle(side).overflowY === "auto") {
+      side.scrollTo({ top: panel.offsetTop - 8, behavior: "smooth" });
+    } else {
+      panel?.scrollIntoView({ block: "start", behavior: "smooth" });
+    }
   }, 50);
 }
 
@@ -1049,12 +1527,14 @@ function renderDiscussPanel() {
 function setModel(model) {
   selectedModel = model;
   highlightModel();
-  prefetch = null; // warmed suggestion used the old model; re-fetch on next advance
+  resetPrefetch(); // warmed suggestions used the old model
+  if (currentMessage) fillPrefetch();
   saveSettings({ default_model: model }); // persist; it's the primary selector now
 }
 
 function closeDiscuss() {
   discussOpen = false;
+  document.querySelector(".triage-layout")?.classList.remove("is-discussing");
   const c = document.getElementById("discuss-container");
   if (c) c.innerHTML = "";
 }
@@ -1284,6 +1764,7 @@ async function renderSettings() {
     { key: "rules_engine", label: "Email rules", desc: "Auto-triage emails matching your rules" },
     { key: "streaks", label: "Triage streaks", desc: "Track daily activity streaks" },
     { key: "smart_replies", label: "Smart replies", desc: "Quick reply suggestions when discussing" },
+    { key: "block_remote_content", label: "Block remote images", desc: "Stop tracking pixels from reporting that you opened an email. Load them per message when you need them" },
   ];
 
   const togglesHtml = featureToggles.map(f => `
@@ -1579,25 +2060,45 @@ function setApp(html) {
   document.getElementById("app").innerHTML = html;
 }
 
-function disableButtons(disabled) {
-  document.querySelectorAll(".btn, .btn-send, .btn-save-draft").forEach(b => b.disabled = disabled);
-}
-
 let toastTimer = null;
-function toast(msg) {
+function toast(msg, { error = false, ms = 2500 } = {}) {
   const el = document.getElementById("toast");
   el.textContent = msg;
+  el.classList.toggle("is-error", error);
+  el.setAttribute("role", error ? "alert" : "status");
   el.classList.add("show");
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => el.classList.remove("show"), 2500);
+  toastTimer = setTimeout(() => el.classList.remove("show"), ms);
 }
 
 // Make in-email links usable + safe: open in a new tab, drop opener access.
 // Scripts stay inert because the iframe has no allow-scripts.
-function prepEmailHtml(html) {
+// With blockRemote, a CSP inside the frame stops every network fetch (images,
+// stylesheets, fonts), so tracking pixels can't report that the email was opened.
+const BLOCK_REMOTE_CSP =
+  `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: cid:; style-src 'unsafe-inline'; font-src data:">`;
+const REMOTE_REF = /(?:\b(?:src|background|poster|href)\s*=\s*["']?\s*(?:https?:)?\/\/)|url\(\s*["']?\s*(?:https?:)?\/\//i;
+
+function prepEmailHtml(html, blockRemote = false) {
   let out = String(html).replace(/<a\s/gi, '<a target="_blank" rel="noopener noreferrer" ');
   if (!/<base\b/i.test(out)) out = '<base target="_blank">' + out;
+  if (blockRemote) out = BLOCK_REMOTE_CSP + out;
   return out;
+}
+
+function renderEmailBody(html, allowRemote) {
+  const frame = document.getElementById("email-frame");
+  if (!frame) return;
+  // Links (<a href>) are harmless until clicked; only count resources that load on sight.
+  const loadsRemote = REMOTE_REF.test(String(html).replace(/<a\b[^>]*>/gi, ""));
+  const blocking = !allowRemote && featureEnabled("block_remote_content") && loadsRemote;
+  frame.srcdoc = prepEmailHtml(html, blocking);
+  const notice = document.getElementById("remote-notice");
+  if (notice) notice.hidden = !blocking;
+}
+
+function loadRemoteContent() {
+  if (currentMessage?.body_html) renderEmailBody(currentMessage.body_html, true);
 }
 
 // Pull a human message out of an error response (backend sends {detail} or {error}).
@@ -1663,6 +2164,15 @@ document.getElementById("help-overlay").addEventListener("click", e => {
   if (e.target === e.currentTarget) toggleHelp();
 });
 
+// Close the History panel on an outside click.
+document.addEventListener("click", e => {
+  const panel = document.getElementById("history-panel");
+  if (!panel || panel.hidden) return;
+  if (panel.contains(e.target) || e.target.closest("#history-btn, .undo-more")) return;
+  if (!e.target.isConnected) return; // clicked a row that re-rendered away
+  toggleHistory(false);
+});
+
 document.getElementById("onboarding-tour").addEventListener("keydown", e => {
   if (e.key !== "Tab") return;
   const items = [...e.currentTarget.querySelectorAll("button:not(:disabled), [tabindex='0']")];
@@ -1686,14 +2196,9 @@ function handleDataAction(el, event = null) {
     case "label": doLabel(arg, "manual", !!event?.shiftKey); break;
     case "quick-label": doLabel(arg, "quick", !!event?.shiftKey); break;
     case "snooze": doSnooze(parseInt(arg, 10)); break;
-    case "undo": doUndo(id, arg); break;
+    case "undo": undoEntry(Number(el.dataset.entry)); break;
     case "wake": doWakeNow(id); break;
   }
-}
-
-function undoNewest() {
-  const u = undoStack[undoStack.length - 1];
-  if (u) doUndo(u.id, u.action);
 }
 
 document.addEventListener("click", e => {

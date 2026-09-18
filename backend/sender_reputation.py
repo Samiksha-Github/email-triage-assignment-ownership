@@ -10,6 +10,7 @@ import re
 from collections import Counter
 from pathlib import Path
 from config import DEMO_MODE
+import jsonl_cache
 
 DATA_DIR = Path(__file__).parent.parent / "data"
 HISTORY_FILE = DATA_DIR / "email_history.jsonl"
@@ -28,22 +29,10 @@ def _extract_domain(sender: str) -> str:
 
 
 def _load_records() -> list[dict]:
-    if not HISTORY_FILE.exists():
-        return []
-    records = []
-    with open(HISTORY_FILE, "r", encoding="utf-8") as f:
-        for line in f:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                record = json.loads(line)
-                if record.get("__demo_seed__") and not DEMO_MODE:
-                    continue
-                records.append(record)
-            except json.JSONDecodeError:
-                continue
-    return records
+    return [
+        r for r in jsonl_cache.read_records(HISTORY_FILE)
+        if DEMO_MODE or not r.get("__demo_seed__")
+    ]
 
 
 def get_sender_score(sender: str) -> dict:

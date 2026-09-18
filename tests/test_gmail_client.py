@@ -5,7 +5,7 @@ class _Request:
     def __init__(self, value):
         self.value = value
 
-    def execute(self):
+    def execute(self, **kwargs):
         return self.value
 
 
@@ -52,6 +52,8 @@ def _live_fake(monkeypatch):
     calls = []
     monkeypatch.setattr(gmail_client, "DEMO_MODE", False)
     monkeypatch.setattr(gmail_client, "_service", lambda: _Service(calls))
+    monkeypatch.setattr(gmail_client, "_http", lambda: None)
+    gmail_client.reset_queue_cache()
     return calls
 
 

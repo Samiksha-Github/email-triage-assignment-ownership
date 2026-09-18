@@ -16,9 +16,11 @@ context or allowing automation to make irreversible choices.
    mark read by default, or preserve unread state with `Shift`.
 5. **Local by default.** Persist state in inspectable local files and support a fully
    local Ollama path.
-6. **Reversibility builds trust.** Preserve original read state and make recent
-   decisions undoable.
-7. **Orientation should be immediate.** A first-run guide explains the decision loop,
+6. **Reversibility builds trust.** Preserve original read state and make every
+   decision in the session undoable, in any order, from the History panel.
+7. **Hardware fails; mail shouldn't.** A stuck or chattering key pauses shortcuts
+   instead of triaging the inbox on its own, and offers to undo what it already did.
+8. **Orientation should be immediate.** A first-run guide explains the decision loop,
    safety boundaries, and essential controls without requiring external documentation.
 
 ## Experience

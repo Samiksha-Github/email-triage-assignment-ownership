@@ -75,6 +75,17 @@ if os.path.isdir(FRONTEND_DIR):
     def index():
         return FileResponse(os.path.join(FRONTEND_DIR, "index.html"))
 
+    @app.middleware("http")
+    async def _revalidate_frontend(request, call_next):
+        # Without this, browsers heuristically cache app.js/style.css, so after an
+        # update the new index.html runs against the old script and half the UI is
+        # missing. no-cache still uses the ETag, so an unchanged file costs a 304.
+        response = await call_next(request)
+        path = request.url.path
+        if path == "/" or path.startswith("/static/"):
+            response.headers["Cache-Control"] = "no-cache"
+        return response
+
 
 # ── Messages ──────────────────────────────────────────────────────────────────
 
@@ -100,13 +111,16 @@ def _get_email(message_id: str) -> Optional[dict]:
 
 @app.get("/messages/next")
 def next_message(exclude: Optional[str] = None, include_read: bool = False):
-    # `exclude` lets the client peek 1 email ahead (prefetch) without marking
-    # the currently-shown email as seen.
+    # `exclude` is a comma-separated list: the email on screen, emails already
+    # prefetched, and emails whose archive/label request is still in flight. It
+    # lets the client look ahead without marking anything as seen.
     snooze.get_due_snoozes()  # sweep expired snoozes so they drop out of the hidden set
     base_skip = session_state.get_seen_ids() | snooze.get_snoozed_ids()
-    remaining = gmail_client.unread_remaining(base_skip, include_read=include_read)
-    skip_ids = base_skip | {exclude} if exclude else base_skip
+    excluded = {i for i in (exclude or "").split(",") if i}
+    skip_ids = base_skip | excluded
+    # Pick the message first: it warms the id cursor that makes the count exact.
     msg = gmail_client.get_next_unread(skip_ids=skip_ids, include_read=include_read)
+    remaining = gmail_client.unread_remaining(base_skip, include_read=include_read)
     if msg is None:
         return {"done": True, "message": None, "rule_match": None,
                 "sender_suggestion": None, "remaining": remaining,
@@ -137,6 +151,19 @@ def next_message(exclude: Optional[str] = None, include_read: bool = False):
         "remaining": remaining,
         "include_read": include_read,
     }
+
+
+@app.get("/messages/{message_id}")
+def get_single_message(message_id: str):
+    """Re-fetch one email by id. The history panel uses this to bring an undone
+    message back on screen after its card has scrolled out of the session."""
+    try:
+        email_data = _get_email(message_id)
+    except Exception as e:
+        raise _http_error(e)
+    if not email_data:
+        raise HTTPException(404, "That message is no longer available.")
+    return {"message": email_data}
 
 
 class SuggestBody(BaseModel):
@@ -444,6 +471,7 @@ def reset_demo():
         raise HTTPException(status_code=400, detail="Not running in demo mode")
     demo_data.reset()
     session_state.reset()
+    gmail_client.reset_queue_cache()
     return {"ok": True}
 
 
@@ -452,6 +480,7 @@ class SettingsBody(BaseModel):
     theme: Optional[str] = None
     ai_persona: Optional[str] = None
     default_model: Optional[str] = None
+    queue_include_read: Optional[bool] = None
 
 
 @app.put("/settings")
@@ -463,6 +492,8 @@ def update_settings(body: SettingsBody):
         current["theme"] = body.theme
     if body.ai_persona is not None:
         current["ai_persona"] = body.ai_persona
+    if body.queue_include_read is not None:
+        current["queue_include_read"] = body.queue_include_read
     if body.default_model is not None:
         current["default_model"] = body.default_model
     settings.save(current)
