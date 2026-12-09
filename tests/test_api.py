@@ -6,7 +6,8 @@ from fastapi.testclient import TestClient
 @pytest.fixture
 def client():
     import main
-    return TestClient(main.app)
+    with TestClient(main.app) as test_client:
+        yield test_client
 
 
 def _next(client, **params):
@@ -38,27 +39,43 @@ def test_single_message_route_returns_the_message_or_404(client):
 
 
 def test_archive_hides_the_message_and_undo_brings_it_back(client):
-    first = _next(client)["message"]
+    first_data = _next(client)
+    first = first_data["message"]
+    first_token = first_data["claim_token"]
     before = _next(client)["remaining"]
 
-    assert client.post(f"/messages/{first['id']}/archive").json() == {"ok": True}
+    assert client.post(
+        f"/messages/{first['id']}/archive", headers={"X-Queue-Claim": first_token}
+    ).json() == {"ok": True}
     after = _next(client)
     assert after["message"]["id"] != first["id"]
     assert after["remaining"] == before - 1
 
-    undo = client.post(f"/messages/{first['id']}/undo", json={"action": "archive", "was_unread": True})
+    undo = client.post(
+        f"/messages/{first['id']}/undo",
+        json={"action": "archive", "was_unread": True},
+        headers={"X-Queue-Claim": first_token},
+    )
     assert undo.json() == {"ok": True}
     assert _next(client)["message"]["id"] == first["id"]
 
 
 def test_an_older_decision_can_be_undone_out_of_order(client):
     ids = []
+    tokens = []
     for _ in range(3):
-        msg = _next(client)["message"]
+        data = _next(client)
+        msg = data["message"]
         ids.append(msg["id"])
-        client.post(f"/messages/{msg['id']}/skip")
+        tokens.append(data["claim_token"])
+        client.post(
+            f"/messages/{msg['id']}/skip", headers={"X-Queue-Claim": data["claim_token"]}
+        )
 
-    client.post(f"/messages/{ids[0]}/undo", json={"action": "skip"})
+    client.post(
+        f"/messages/{ids[0]}/undo", json={"action": "skip"},
+        headers={"X-Queue-Claim": tokens[0]},
+    )
 
     assert _next(client)["message"]["id"] == ids[0]
     assert _next(client, exclude=ids[0])["message"]["id"] not in ids[1:]
@@ -74,8 +91,11 @@ def test_queue_mode_and_privacy_defaults_persist_in_settings(client):
 
 
 def test_demo_reset_restores_the_inbox(client):
-    first = _next(client)["message"]["id"]
-    client.post(f"/messages/{first}/archive")
+    first_data = _next(client)
+    first = first_data["message"]["id"]
+    client.post(
+        f"/messages/{first}/archive", headers={"X-Queue-Claim": first_data["claim_token"]}
+    )
 
     assert client.post("/demo/reset").json() == {"ok": True}
     assert _next(client)["message"]["id"] == first

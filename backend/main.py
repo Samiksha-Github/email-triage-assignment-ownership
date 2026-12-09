@@ -1,4 +1,4 @@
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
@@ -6,6 +6,7 @@ from pydantic import BaseModel, ConfigDict
 from typing import Literal, Optional
 import logging
 import os
+from contextlib import asynccontextmanager
 
 import auth
 import gmail_client
@@ -24,10 +25,39 @@ import ai_suggest
 import demo_data
 import action_log
 import label_guide
+import queue_reservations
 from config import FRONTEND_ORIGIN, DEMO_MODE
 
-app = FastAPI(title="Email Triage")
+@asynccontextmanager
+async def _lifespan(app: FastAPI):
+    # Match the application's existing in-memory session semantics. Tokens from
+    # tabs left open across a server restart become invalid rather than reviving.
+    queue_reservations.reset()
+    yield
+
+
+app = FastAPI(title="Email Triage", lifespan=_lifespan)
 log = logging.getLogger("email_triage")
+
+
+def _require_current_claim(message_id: str, claim_token: str) -> None:
+    if not claim_token or not queue_reservations.begin_action(message_id, claim_token):
+        raise HTTPException(
+            status_code=409,
+            detail="This email assignment has expired or changed owners. Refresh the queue before taking action.",
+        )
+
+
+def _finish_claimed_action(message_id: str, claim_token: str) -> None:
+    if not queue_reservations.finish_action(message_id, claim_token):
+        raise HTTPException(
+            status_code=409,
+            detail="This email assignment is no longer current. Refresh the queue before taking action.",
+        )
+
+
+def _restore_claim_after_failure(message_id: str, claim_token: str) -> None:
+    queue_reservations.restore_after_action(message_id, claim_token)
 
 
 @app.exception_handler(auth.AuthRequired)
@@ -111,28 +141,50 @@ def _get_email(message_id: str) -> Optional[dict]:
 
 @app.get("/messages/next")
 def next_message(exclude: Optional[str] = None, include_read: bool = False):
-    # `exclude` is a comma-separated list: the email on screen, emails already
-    # prefetched, and emails whose archive/label request is still in flight. It
-    # lets the client look ahead without marking anything as seen.
-    snooze.get_due_snoozes()  # sweep expired snoozes so they drop out of the hidden set
-    base_skip = session_state.get_seen_ids() | snooze.get_snoozed_ids()
+    # Expired snoozes must be removed before the queue is selected.
+    due_snoozes = snooze.get_due_snoozes()
+    for entry in due_snoozes:
+        queue_reservations.release_snoozed(entry["message_id"])
+    base_skip = (
+        session_state.get_seen_ids()
+        | snooze.get_snoozed_ids()
+        | queue_reservations.get_handled_ids()
+    )
     excluded = {i for i in (exclude or "").split(",") if i}
-    skip_ids = base_skip | excluded
-    # Pick the message first: it warms the id cursor that makes the count exact.
-    msg = gmail_client.get_next_unread(skip_ids=skip_ids, include_read=include_read)
+    selection_skip = set(base_skip) | excluded | queue_reservations.get_reserved_ids()
+
+    # A message can be selected by two workers before either writes its claim.
+    # The database claim is the ownership boundary; a loser skips that candidate
+    # and retries instead of returning an email already claimed by another tab.
+    msg = None
+    claim_token = None
+    while True:
+        candidate = gmail_client.get_next_unread(
+            skip_ids=selection_skip, include_read=include_read
+        )
+        if candidate is None:
+            break
+        candidate_id = candidate.get("id")
+        if not candidate_id:
+            raise HTTPException(502, "The email provider returned a message without an ID.")
+        token = queue_reservations.try_reserve(candidate_id)
+        if token:
+            msg = candidate
+            claim_token = token
+            break
+        selection_skip.add(candidate_id)
+
     remaining = gmail_client.unread_remaining(base_skip, include_read=include_read)
     if msg is None:
-        return {"done": True, "message": None, "rule_match": None,
-                "sender_suggestion": None, "remaining": remaining,
-                "include_read": include_read}
+        return {"done": True, "message": None, "claim_token": None,
+                "rule_match": None, "sender_suggestion": None,
+                "remaining": remaining, "include_read": include_read}
     _cache_email(msg)
 
-    # Check rules engine
     rule_match = None
     if settings.is_feature_enabled("rules_engine"):
         rule_match = rules_engine.evaluate(msg)
 
-    # Check sender reputation
     sender_suggestion = None
     if settings.is_feature_enabled("sender_reputation"):
         rep = sender_reputation.get_sender_score(msg.get("sender", ""))
@@ -146,11 +198,39 @@ def next_message(exclude: Optional[str] = None, include_read: bool = False):
     return {
         "done": False,
         "message": msg,
+        "claim_token": claim_token,
         "rule_match": rule_match,
         "sender_suggestion": sender_suggestion,
         "remaining": remaining,
         "include_read": include_read,
     }
+
+
+@app.post("/messages/{message_id}/claim")
+def claim_specific_message(message_id: str):
+    """Reclaim one item for display after a successful undo operation."""
+    if session_state.is_seen(message_id) or message_id in snooze.get_snoozed_ids():
+        raise HTTPException(409, "This email is no longer available in the queue.")
+    token = queue_reservations.reserve_specific(message_id)
+    if not token:
+        raise HTTPException(409, "This email is already assigned in another tab.")
+    try:
+        email_data = _get_email(message_id)
+    except Exception as e:
+        queue_reservations.release_reserved(message_id, token)
+        raise _http_error(e)
+    if not email_data:
+        queue_reservations.release_reserved(message_id, token)
+        raise HTTPException(404, "That message is no longer available.")
+    return {"message": email_data, "claim_token": token}
+
+
+@app.post("/messages/{message_id}/release")
+def release_prefetched_message(message_id: str, claim_token: str = Header(default="", alias="X-Queue-Claim")):
+    """Release an unused look-ahead reservation owned by this browser tab."""
+    if not claim_token or not queue_reservations.release_reserved(message_id, claim_token):
+        raise HTTPException(409, "This email reservation is no longer current.")
+    return {"ok": True}
 
 
 @app.get("/messages/{message_id}")
@@ -194,7 +274,12 @@ class UndoBody(BaseModel):
 
 
 @app.post("/messages/{message_id}/undo")
-def undo(message_id: str, body: UndoBody):
+def undo(message_id: str, body: UndoBody,
+         claim_token: str = Header(default="", alias="X-Queue-Claim")):
+    # Undo is authorized by the token that completed the original action. The
+    # message ID alone is insufficient because the same email can be reassigned.
+    if not claim_token or not queue_reservations.begin_undo(message_id, claim_token):
+        raise HTTPException(409, "This action belongs to an older assignment and can no longer be undone.")
     action = body.action
     try:
         if action == "archive":
@@ -208,34 +293,49 @@ def undo(message_id: str, body: UndoBody):
             )
         elif action.startswith("snooze:"):
             snooze.cancel_snooze(message_id)
-        # "skip" needs no Gmail change.
         session_state.unmark_seen(message_id)
         email_history.remove_last_action(message_id)
         action_log.record("undo", action, _get_email(message_id), source="manual")
+        if not queue_reservations.finish_undo(message_id, claim_token):
+            raise HTTPException(409, "This action is no longer current and could not be re-queued.")
         return {"ok": True}
+    except HTTPException:
+        queue_reservations.abort_undo(message_id, claim_token)
+        raise
     except Exception as e:
+        queue_reservations.abort_undo(message_id, claim_token)
         raise _http_error(e)
 
 
 @app.post("/messages/{message_id}/archive")
-def archive(message_id: str):
+def archive(message_id: str, claim_token: str = Header(default="", alias="X-Queue-Claim")):
+    _require_current_claim(message_id, claim_token)
     try:
         gmail_client.archive_message(message_id)
         session_state.mark_seen(message_id)
         _save_action(message_id, "archive")
+        _finish_claimed_action(message_id, claim_token)
         return {"ok": True}
     except Exception as e:
+        _restore_claim_after_failure(message_id, claim_token)
+        if isinstance(e, HTTPException):
+            raise
         raise _http_error(e)
 
 
 @app.post("/messages/{message_id}/mark-read")
-def mark_read(message_id: str):
+def mark_read(message_id: str, claim_token: str = Header(default="", alias="X-Queue-Claim")):
+    _require_current_claim(message_id, claim_token)
     try:
         gmail_client.mark_read(message_id)
         session_state.mark_seen(message_id)
         _save_action(message_id, "mark-read")
+        _finish_claimed_action(message_id, claim_token)
         return {"ok": True}
     except Exception as e:
+        _restore_claim_after_failure(message_id, claim_token)
+        if isinstance(e, HTTPException):
+            raise
         raise _http_error(e)
 
 
@@ -247,7 +347,9 @@ class LabelBody(BaseModel):
 
 
 @app.post("/messages/{message_id}/label")
-def label(message_id: str, body: LabelBody):
+def label(message_id: str, body: LabelBody,
+          claim_token: str = Header(default="", alias="X-Queue-Claim")):
+    _require_current_claim(message_id, claim_token)
     try:
         available = {label["id"]: label for label in gmail_client.list_labels()}
         chosen = available.get(body.label_id)
@@ -265,19 +367,30 @@ def label(message_id: str, body: LabelBody):
         _save_action(message_id, f"label:{body.label_id}", source=body.source,
                      details={"label_id": body.label_id, "label_name": chosen["name"],
                               "archived": body.archive, "marked_read": body.mark_read})
+        _finish_claimed_action(message_id, claim_token)
         return {"ok": True, "label": chosen, "archived": body.archive,
                 "marked_read": body.mark_read}
     except HTTPException:
+        _restore_claim_after_failure(message_id, claim_token)
         raise
     except Exception as e:
+        _restore_claim_after_failure(message_id, claim_token)
         raise _http_error(e)
 
 
 @app.post("/messages/{message_id}/skip")
-def skip(message_id: str):
-    session_state.mark_seen(message_id)
-    _save_action(message_id, "skip")
-    return {"ok": True}
+def skip(message_id: str, claim_token: str = Header(default="", alias="X-Queue-Claim")):
+    _require_current_claim(message_id, claim_token)
+    try:
+        session_state.mark_seen(message_id)
+        _save_action(message_id, "skip")
+        _finish_claimed_action(message_id, claim_token)
+        return {"ok": True}
+    except Exception as e:
+        _restore_claim_after_failure(message_id, claim_token)
+        if isinstance(e, HTTPException):
+            raise
+        raise _http_error(e)
 
 
 def _save_action(message_id: str, action: str, draft_body: str = None,
@@ -389,7 +502,9 @@ class DraftBody(BaseModel):
 
 
 @app.post("/messages/{message_id}/draft")
-def draft(message_id: str, body: DraftBody):
+def draft(message_id: str, body: DraftBody,
+          claim_token: str = Header(default="", alias="X-Queue-Claim")):
+    _require_current_claim(message_id, claim_token)
     try:
         result = gmail_client.create_draft(
             thread_id=body.thread_id,
@@ -399,8 +514,12 @@ def draft(message_id: str, body: DraftBody):
             in_reply_to=body.in_reply_to,
         )
         _save_action(message_id, "draft", draft_body=body.body)
+        queue_reservations.restore_after_action(message_id, claim_token)
         return result
     except Exception as e:
+        _restore_claim_after_failure(message_id, claim_token)
+        if isinstance(e, HTTPException):
+            raise
         raise _http_error(e)
 
 
@@ -411,16 +530,23 @@ class SnoozeBody(BaseModel):
 
 
 @app.post("/messages/{message_id}/snooze")
-def snooze_message(message_id: str, body: SnoozeBody):
-    email = _get_email(message_id) or {}
-    entry = snooze.snooze_email(
-        message_id, body.hours,
-        subject=email.get("subject", ""), sender=email.get("sender", ""),
-    )
-    # Don't mark_seen: the snoozed set already hides it, and marking it seen would
-    # keep it hidden even after the snooze expires (until a server restart).
-    _save_action(message_id, f"snooze:{body.hours}h")
-    return {"ok": True, "wake_at": entry["wake_at"]}
+def snooze_message(message_id: str, body: SnoozeBody,
+                   claim_token: str = Header(default="", alias="X-Queue-Claim")):
+    _require_current_claim(message_id, claim_token)
+    try:
+        email = _get_email(message_id) or {}
+        entry = snooze.snooze_email(
+            message_id, body.hours,
+            subject=email.get("subject", ""), sender=email.get("sender", ""),
+        )
+        _save_action(message_id, f"snooze:{body.hours}h")
+        _finish_claimed_action(message_id, claim_token)
+        return {"ok": True, "wake_at": entry["wake_at"]}
+    except Exception as e:
+        _restore_claim_after_failure(message_id, claim_token)
+        if isinstance(e, HTTPException):
+            raise
+        raise _http_error(e)
 
 
 @app.get("/snooze/list")
@@ -432,6 +558,7 @@ def list_snoozed():
 def wake_snoozed(message_id: str):
     """Cancel a snooze now so the email re-enters the queue immediately."""
     snooze.cancel_snooze(message_id)
+    queue_reservations.release_snoozed(message_id)
     action_log.record("action", "wake-snoozed", _get_email(message_id))
     return {"ok": True}
 
@@ -471,6 +598,7 @@ def reset_demo():
         raise HTTPException(status_code=400, detail="Not running in demo mode")
     demo_data.reset()
     session_state.reset()
+    queue_reservations.reset()
     gmail_client.reset_queue_cache()
     return {"ok": True}
 

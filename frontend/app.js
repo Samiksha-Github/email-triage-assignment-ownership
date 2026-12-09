@@ -1,6 +1,7 @@
 const API = "";
 
 let currentMessage = null;
+let currentClaimToken = null; // proves which browser assignment owns the visible card
 let labels = [];
 let chatHistory = [];
 let selectedModel = "openai";
@@ -431,8 +432,12 @@ function updateNavHighlight() {
 // Discards any prefetch so we never show a stale email here.
 async function loadNextCard() {
   const loadToken = ++queueLoadToken;
+  const abandonedId = currentMessage?.id;
+  const abandonedClaim = currentClaimToken;
   currentView = "triage";
   currentMessage = null;
+  currentClaimToken = null;
+  releaseClaim(abandonedId, abandonedClaim);
   updateNavHighlight();
   setApp(`<div class="state-loading"><div class="spinner"></div></div>`);
   resetPrefetch(); // anything warmed up for the previous card is stale now
@@ -528,9 +533,23 @@ function shownQueueCount(data) {
   return Math.max(data.remaining - (data.uncounted || 0) - since, 0);
 }
 
+function releaseClaim(messageId, claimToken) {
+  if (!messageId || !claimToken) return;
+  fetch(`${API}/messages/${encodeURIComponent(messageId)}/release`, {
+    method: "POST",
+    headers: { "X-Queue-Claim": claimToken },
+  }).catch(() => {}); // a lost release is recovered by the server-side lease
+}
+
+function releasePrefetchedClaim(data) {
+  releaseClaim(data?.message?.id, data?.claim_token);
+}
+
 function resetPrefetch() {
+  const discarded = prefetchQueue;
   prefetchQueue = [];
   prefetchToken++;
+  discarded.forEach(item => releasePrefetchedClaim(item.data));
 }
 
 async function fillPrefetch() {
@@ -542,8 +561,14 @@ async function fillPrefetch() {
       const tail = prefetchQueue[prefetchQueue.length - 1];
       if (tail && !tail.data.message) return; // already know where the inbox ends
       const data = stampQueueCount(await fetchMessage(excludedIds()));
-      if (token !== prefetchToken) return; // queue changed while we waited; drop this result
-      if (data.message && excludedIds().includes(data.message.id)) return; // raced a decision
+      if (token !== prefetchToken) {
+        releasePrefetchedClaim(data);
+        return; // queue changed while we waited; release this result
+      }
+      if (data.message && excludedIds().includes(data.message.id)) {
+        releasePrefetchedClaim(data);
+        return; // raced a decision; do not leave an unused reservation behind
+      }
       // .catch keeps a discarded suggestion (model switch / undo) from logging an unhandled rejection.
       const suggestion = data.message
         ? fetchSuggestionFor(data.message.id).catch(() => null)
@@ -587,10 +612,12 @@ function renderMessageData(data, suggestionPromise = null) {
 
   if (data.done || !data.message) {
     currentMessage = null; // else keydown shortcuts keep acting on the last email
+    currentClaimToken = null;
     renderEmpty();
     return;
   }
   currentMessage = data.message;
+  currentClaimToken = data.claim_token || null;
   cardShownAt = performance.now();
   renderCard(data.message, data.rule_match, data.sender_suggestion);
   if (data.message.body_html) renderEmailBody(data.message.body_html, false);
@@ -795,11 +822,12 @@ function historySnapshot(msg) {
   };
 }
 
-function recordAction(id, action, msg) {
+function recordAction(id, action, msg, claimToken) {
   const entry = {
     key: ++historySeq,
     id,
     action,
+    claimToken,
     at: Date.now(),
     status: "sending", // sending | done | failed
     undone: false,
@@ -928,7 +956,7 @@ async function undoEntry(key, { show = true } = {}) {
     }
     const r = await fetch(`${API}/messages/${encodeURIComponent(entry.id)}/undo`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", "X-Queue-Claim": entry.claimToken || "" },
       body: JSON.stringify({
         action: entry.action,
         was_unread: entry.msg.label_ids.includes("UNREAD"),
@@ -973,14 +1001,28 @@ async function undoMany(keys) {
 // Bring the undone email back on screen so it can be re-decided. The history
 // only kept a lightweight snapshot, so fetch the full body again.
 async function showUndoneMessage(entry) {
+  const abandonedId = currentMessage?.id;
+  const abandonedClaim = currentClaimToken;
+  currentMessage = null;
+  currentClaimToken = null;
+  releaseClaim(abandonedId, abandonedClaim);
   let msg = { ...entry.msg, body: entry.msg.snippet || "" };
   try {
     const r = await fetch(`${API}/messages/${encodeURIComponent(entry.id)}`);
     if (r.ok) msg = (await r.json()).message || msg;
   } catch {}
-  // Show the read state the email had before the decision, not after it.
-  msg = { ...msg, label_ids: entry.msg.label_ids };
-  renderMessageData({ done: false, message: msg, rule_match: null, sender_suggestion: null });
+  try {
+    const claim = await fetch(`${API}/messages/${encodeURIComponent(entry.id)}/claim`, { method: "POST" });
+    if (!claim.ok) throw new Error(await errText(claim));
+    const claimed = await claim.json();
+    // Show the read state the email had before the decision, not after it.
+    msg = { ...(claimed.message || msg), label_ids: entry.msg.label_ids };
+    renderMessageData({ done: false, message: msg, claim_token: claimed.claim_token,
+      rule_match: null, sender_suggestion: null });
+  } catch (e) {
+    toast(`The email was returned to the queue, but another tab claimed it first: ${e.message}`, { error: true });
+    await loadNextCard();
+  }
 }
 
 function undoNewest() {
@@ -1263,10 +1305,17 @@ function withKey(e, fn) {
 function decide(actionName, path, body, doneMessage) {
   if (!currentMessage || inFlight.has(currentMessage.id)) return Promise.resolve(false);
   const msg = currentMessage;
-  const entry = recordAction(msg.id, actionName, msg);
+  const claimToken = currentClaimToken;
+  if (!claimToken) {
+    toast("This email assignment is no longer active. Refreshing the queue.", { error: true });
+    loadNextCard();
+    return Promise.resolve(false);
+  }
+  const entry = recordAction(msg.id, actionName, msg, claimToken);
   decisionSeq++;
+  currentClaimToken = null; // ownership now travels with the in-flight action/history entry
 
-  const request = action(`/messages/${encodeURIComponent(msg.id)}${path}`, body)
+  const request = action(`/messages/${encodeURIComponent(msg.id)}${path}`, body, claimToken)
     .then(() => {
       entry.status = "done";
       loadStats();
@@ -1277,9 +1326,16 @@ function decide(actionName, path, body, doneMessage) {
       entry.error = e.message;
       const subject = (msg.subject || "that email").slice(0, 60);
       const reason = e.message.replace(/[.\s]+$/, "");
-      toast(`Couldn't save "${subject}" to Gmail: ${reason}. It's still in your inbox.`, { error: true, ms: 7000 });
-      resetPrefetch(); // look-ahead skipped it while it was in flight; let it come back
-      if (currentMessage) fillPrefetch();
+      if (e.status === 409) {
+        toast("This email was reassigned in another tab. Refreshing the queue.", { error: true, ms: 7000 });
+        resetPrefetch();
+        loadNextCard();
+      } else {
+        toast(`Couldn't save "${subject}" to Gmail: ${reason}. It's still in your inbox.`, { error: true, ms: 7000 });
+        releaseClaim(msg.id, claimToken);
+        resetPrefetch(); // look-ahead skipped it while it was in flight; let it come back
+        if (currentMessage) fillPrefetch();
+      }
       return false;
     })
     .finally(() => {
@@ -1316,18 +1372,22 @@ function doLabel(labelId, source = "manual", keepUnread = false) {
   }, `${describeAction(`label:${labelId}`)}, archived, and ${keepUnread ? "kept unread" : "marked read"}`);
 }
 
-async function action(path, body) {
+async function action(path, body, claimToken) {
   let r;
   try {
     r = await fetch(`${API}${path}`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", "X-Queue-Claim": claimToken || "" },
       body: JSON.stringify(body),
     });
   } catch {
     throw new Error("the app server isn't responding");
   }
-  if (!r.ok) throw new Error(await errText(r));
+  if (!r.ok) {
+    const error = new Error(await errText(r));
+    error.status = r.status;
+    throw error;
+  }
   return r.json();
 }
 
@@ -1627,14 +1687,18 @@ async function saveDraft() {
   try {
     const r = await fetch(`${API}/messages/${currentMessage.id}/draft`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", "X-Queue-Claim": currentClaimToken || "" },
       body: JSON.stringify({
         body, to, subject,
         thread_id: currentMessage.thread_id,
         in_reply_to: currentMessage.message_id_header || "",
       }),
     });
-    if (!r.ok) throw new Error(await errText(r));
+    if (!r.ok) {
+      const error = new Error(await errText(r));
+      error.status = r.status;
+      throw error;
+    }
     toast("Draft saved to Gmail");
     loadStats();
   } catch (e) {

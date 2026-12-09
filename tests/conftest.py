@@ -20,6 +20,7 @@ _DATA_FILES = {
     "demo_data": ["HISTORY_FILE", "RULES_FILE", "SEEDED_MARKER"],
     "email_history": ["HISTORY_FILE"],
     "personas": ["PERSONAS_FILE"],
+    "queue_reservations": ["DB_PATH"],
     "rules_engine": ["RULES_FILE"],
     "sender_reputation": ["HISTORY_FILE"],
     "settings": ["SETTINGS_FILE"],
@@ -41,6 +42,9 @@ def isolated_data(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "_cache", None)
     monkeypatch.setattr(settings, "_cache_mtime", None)
     session_state = importlib.import_module("session_state")
+    queue_reservations = importlib.import_module("queue_reservations")
     session_state.reset()
+    queue_reservations.reset()
     yield data_dir
     session_state.reset()
+    queue_reservations.reset()
